@@ -53,7 +53,7 @@ const GIFT_WEIGHTS: Array<{ action: GiftActionType; name: string; diamonds: numb
 ];
 
 export class DemoSimulator {
-  private timer: NodeJS.Timeout | null = null;
+  private timer: ReturnType<typeof setInterval> | null = null;
   private running = false;
   private intensity: DemoIntensity = 'medium';
   private giftSeq = 0;
@@ -72,7 +72,7 @@ export class DemoSimulator {
         mode: 'demo',
         demoIntensity: intensity,
         provider: 'demo',
-        viewerCount: 42,
+        viewerCount: intensity === 'chaos' ? 148 : intensity === 'medium' ? 64 : 24,
         errorMessage: undefined,
       });
       return;
@@ -93,6 +93,7 @@ export class DemoSimulator {
   }
 
   public stop(): void {
+    if (!this.running) return;
     this.running = false;
     if (this.timer) {
       clearInterval(this.timer);
@@ -133,6 +134,7 @@ export class DemoSimulator {
 
     // Seed initial roles so the podium immediately comes alive
     this.engine.handleIncomingGift({
+      simulated: true,
       userId: DEMO_BOTS[0].id,
       username: DEMO_BOTS[0].username,
       nickname: DEMO_BOTS[0].nickname,
@@ -145,6 +147,7 @@ export class DemoSimulator {
       repeatEnd: true,
     });
     this.engine.handleIncomingGift({
+      simulated: true,
       userId: DEMO_BOTS[1].id,
       username: DEMO_BOTS[1].username,
       nickname: DEMO_BOTS[1].nickname,
@@ -157,6 +160,7 @@ export class DemoSimulator {
       repeatEnd: true,
     });
     this.engine.handleIncomingGift({
+      simulated: true,
       userId: DEMO_BOTS[2].id,
       username: DEMO_BOTS[2].username,
       nickname: DEMO_BOTS[2].nickname,
@@ -169,6 +173,7 @@ export class DemoSimulator {
       repeatEnd: true,
     });
     this.engine.handleIncomingGift({
+      simulated: true,
       userId: DEMO_BOTS[4].id,
       username: DEMO_BOTS[4].username,
       nickname: DEMO_BOTS[4].nickname,
@@ -181,6 +186,7 @@ export class DemoSimulator {
       repeatEnd: true,
     });
     this.engine.handleIncomingGift({
+      simulated: true,
       userId: DEMO_BOTS[5].id,
       username: DEMO_BOTS[5].username,
       nickname: DEMO_BOTS[5].nickname,
@@ -241,6 +247,7 @@ export class DemoSimulator {
         // Simulate 2-step streak: repeatEnd: false then repeatEnd: true
         const count = Math.floor(Math.random() * 4) + 2;
         this.engine.handleIncomingGift({
+          simulated: true,
           userId: bot.id,
           username: bot.username,
           nickname: bot.nickname,
@@ -256,6 +263,7 @@ export class DemoSimulator {
         setTimeout(() => {
           if (!this.running) return;
           this.engine.handleIncomingGift({
+            simulated: true,
             userId: bot.id,
             username: bot.username,
             nickname: bot.nickname,
@@ -271,6 +279,7 @@ export class DemoSimulator {
         }, 450);
       } else {
         this.engine.handleIncomingGift({
+          simulated: true,
           userId: bot.id,
           username: bot.username,
           nickname: bot.nickname,

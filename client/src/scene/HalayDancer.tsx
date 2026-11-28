@@ -2,7 +2,14 @@ import { useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
 import * as THREE from 'three';
-import type { GameMode, PlayerState, SpecialRole, TurkeyRegion } from '@shared/types';
+import { soundEngine } from '../audio/soundEngine';
+import type { CrowdReactionKind, GameMode, PlayerState, SpecialRole, TurkeyRegion } from '@shared/types';
+
+export interface StageReaction {
+  kind: CrowdReactionKind;
+  username: string;
+  startedAt: number;
+}
 
 interface HalayDancerProps {
   player: PlayerState;
@@ -14,6 +21,7 @@ interface HalayDancerProps {
   indexOffset: number;
   mode: GameMode;
   showSpeechBubbles: boolean;
+  reaction: StageReaction | null;
 }
 
 const REGION_COSTUMES: Record<TurkeyRegion, { torso: string; pants: string; belt: string }> = {
@@ -45,15 +53,17 @@ export function HalayDancer({
   indexOffset,
   mode,
   showSpeechBubbles,
+  reaction,
 }: HalayDancerProps) {
   const groupRef = useRef<THREE.Group>(null);
   const bodyRef = useRef<THREE.Group>(null);
-  const leftArmRef = useRef<THREE.Mesh>(null);
+  const leftArmRef = useRef<THREE.Group>(null);
   const rightArmRef = useRef<THREE.Group>(null);
   const leftLegRef = useRef<THREE.Mesh>(null);
   const rightLegRef = useRef<THREE.Mesh>(null);
   const mendilRef = useRef<THREE.Mesh>(null);
   const drumstickRef = useRef<THREE.Mesh>(null);
+  const zurnaRef = useRef<THREE.Group>(null);
 
   const isHalaybasi = player.roles.includes('halaybasi');
   const isSagdic = player.roles.includes('sagdic');
@@ -68,12 +78,24 @@ export function HalayDancer({
   const hasSocialAura = Boolean(player.auraUntil && player.auraUntil > now);
   const hasActiveStreak = Boolean(player.activeStreak && now - player.activeStreak.updatedAt < 5000);
 
-  useFrame((state, delta) => {
+  const playsDrum = isDavulcu && !isGelin && !isDamat;
+  const playsZurna = isZurnaci && !isGelin && !isDamat && !playsDrum;
+  const holdsMendil = isHalaybasi && !playsDrum && !playsZurna;
+
+  useFrame((_state, delta) => {
     const g = groupRef.current;
     if (!g) return;
 
-    const t = state.clock.elapsedTime * 5.6 * speedMultiplier;
-    const phase = t + (isOnPodium ? indexOffset * 0.4 : 0);
+    const nowMs = performance.now();
+    const phase = soundEngine.getHalayPhase(nowMs) + (isOnPodium ? indexOffset * 0.4 : 0);
+    const drumAccent = soundEngine.getDrumAccent(nowMs);
+    const age = reaction ? (nowMs - reaction.startedAt) / 1000 : Infinity;
+    const duration = reaction?.kind === 'applause' || reaction?.kind === 'celebrate' ? 2.6 : 1.65;
+    const kind = age < duration ? reaction?.kind : undefined;
+    const actor = reaction?.username === player.username;
+    const clap = 0.5 + 0.5 * Math.cos(age * 18 + indexOffset * 0.45);
+    const cheering = kind === 'celebrate' || (kind === 'mendil' && !actor);
+    const clapping = kind === 'applause' && !actor && !isGelin && !isDamat;
 
     // Smoothly run toward assigned target slot on halay ring or podium
     const lerpSpeed = Math.min(1, delta * 5.2);
@@ -88,44 +110,72 @@ export function HalayDancer({
     g.rotation.y += diff * Math.min(1, delta * 7);
 
     // Halay bounce & knee-step kinematics
-    const hop = Math.abs(Math.sin(phase)) * 0.14;
+    const normalHop = Math.abs(Math.sin(phase)) * (isOnPodium ? 0.055 : 0.14);
+    const hop = cheering ? Math.abs(Math.sin(age * 9)) * 0.25 : normalHop;
     if (bodyRef.current) {
       bodyRef.current.position.y = hop;
-      bodyRef.current.rotation.z = Math.sin(phase * 0.5) * 0.08;
+      bodyRef.current.rotation.z = Math.sin(phase) * 0.08;
+      bodyRef.current.rotation.x = kind === 'shatter'
+        ? -Math.sin(Math.min(age / 0.7, 1) * Math.PI) * 0.22
+        : kind === 'applause' && actor ? Math.sin(Math.min(age / 1.5, 1) * Math.PI) * 0.2 : 0;
     }
 
     if (leftLegRef.current && rightLegRef.current) {
-      leftLegRef.current.rotation.x = Math.sin(phase) * 0.42;
-      rightLegRef.current.rotation.x = -Math.sin(phase) * 0.42;
+      leftLegRef.current.rotation.x = Math.sin(phase) * 0.42 * Math.min(speedMultiplier, 1.25);
+      rightLegRef.current.rotation.x = -Math.sin(phase) * 0.42 * Math.min(speedMultiplier, 1.25);
     }
 
-    // Linked arms sway (or playing drum / zurna / waving mendil)
-    if (leftArmRef.current) {
-      leftArmRef.current.rotation.z = isOnPodium ? 0.35 + Math.sin(phase) * 0.15 : 1.05 + Math.sin(phase) * 0.12;
-    }
-    if (rightArmRef.current) {
-      if (isHalaybasi) {
-        rightArmRef.current.rotation.z = -2.2 + Math.sin(phase * 1.4) * 0.45;
-      } else if (isDavulcu) {
-        rightArmRef.current.rotation.x = -0.8 + Math.sin(phase * 2.2) * 0.55;
-        rightArmRef.current.rotation.z = -0.35;
-      } else if (isZurnaci) {
-        rightArmRef.current.rotation.x = -1.15;
-        rightArmRef.current.rotation.z = -0.25 + Math.sin(phase) * 0.08;
-      } else {
-        rightArmRef.current.rotation.z = isOnPodium
-          ? -0.35 - Math.sin(phase) * 0.15
-          : -1.05 - Math.sin(phase) * 0.12;
+    const left = leftArmRef.current;
+    const right = rightArmRef.current;
+    if (left && right) {
+      const sway = isOnPodium ? 0.32 : 1.05;
+      let leftX = 0;
+      let rightX = 0;
+      let leftZ = -sway + Math.sin(phase) * 0.1;
+      let rightZ = sway + Math.sin(phase) * 0.1;
+      if (clapping) {
+        leftX = rightX = -0.96;
+        leftZ = 0.23 + clap * 0.88;
+        rightZ = -leftZ;
+      } else if (playsDrum) {
+        leftX = -0.46 - drumAccent * 0.18;
+        rightX = -0.46 - drumAccent * 0.75;
+        leftZ = 0.4;
+        rightZ = -0.55;
+      } else if (playsZurna) {
+        const playing = soundEngine.isZurnaPlaying(nowMs);
+        leftX = rightX = playing ? -1.43 : -0.87;
+        leftZ = 0.66 + (playing ? Math.sin(nowMs / 58) * 0.05 : 0);
+        rightZ = -0.66;
+      } else if (holdsMendil && (!kind || actor || kind === 'mendil')) {
+        rightZ = (kind === 'mendil' ? 2.55 : 2.2) + Math.sin(phase * 2) * 0.35;
+        rightX = -0.22;
+      } else if (kind === 'shield' || kind === 'shatter') {
+        leftX = rightX = kind === 'shield' ? -1.08 : -0.36;
+        leftZ = kind === 'shield' ? 0.55 : -1.95;
+        rightZ = -leftZ;
+      } else if (cheering) {
+        leftZ = -2.35 + Math.sin(age * 11) * 0.23;
+        rightZ = 2.35 + Math.sin(age * 11) * 0.23;
+      } else if (isGelin || isDamat) {
+        rightZ = 1.7 + Math.sin(phase * 1.6) * 0.2;
+        rightX = -0.35;
       }
+      const easing = 1 - Math.exp(-delta * 19);
+      left.rotation.x = THREE.MathUtils.lerp(left.rotation.x, leftX, easing);
+      right.rotation.x = THREE.MathUtils.lerp(right.rotation.x, rightX, easing);
+      left.rotation.z = THREE.MathUtils.lerp(left.rotation.z, leftZ, easing);
+      right.rotation.z = THREE.MathUtils.lerp(right.rotation.z, rightZ, easing);
     }
 
     if (mendilRef.current) {
       mendilRef.current.rotation.z = Math.sin(phase * 2) * 0.5;
       mendilRef.current.rotation.x = Math.cos(phase * 1.6) * 0.3;
     }
-
-    if (drumstickRef.current) {
-      drumstickRef.current.rotation.x = Math.sin(phase * 2.4) * 0.65;
+    if (drumstickRef.current) drumstickRef.current.rotation.x = 0.45 - drumAccent * 0.9;
+    if (zurnaRef.current) {
+      const playing = soundEngine.isZurnaPlaying(nowMs);
+      zurnaRef.current.rotation.x = THREE.MathUtils.lerp(zurnaRef.current.rotation.x, playing ? 1.4 : 0.8, Math.min(delta * 12, 1));
     }
   });
 
@@ -153,6 +203,7 @@ export function HalayDancer({
   }
 
   const primaryRole = player.roles[0];
+  const showNameplate = isOnPodium || isAga || indexOffset < 4 || hasActiveComment || hasActiveStreak;
 
   return (
     <group ref={groupRef} position={[targetPosition[0], targetPosition[1], targetPosition[2]]}>
@@ -284,19 +335,30 @@ export function HalayDancer({
         )}
 
         {/* Left Arm */}
-        <mesh ref={leftArmRef} position={[-0.28, 0.96, 0]}>
-          <boxGeometry args={[0.11, 0.48, 0.11]} />
-          <meshStandardMaterial color={torsoColor} />
-        </mesh>
+        <group ref={leftArmRef} position={[-0.27, 1.06, 0]}>
+          <mesh position={[0, -0.18, 0]}>
+            <boxGeometry args={[0.11, 0.42, 0.11]} />
+            <meshStandardMaterial color={torsoColor} />
+          </mesh>
+          <mesh position={[0, -0.41, 0]}>
+            <sphereGeometry args={[0.07, 8, 6]} />
+            <meshStandardMaterial color="#f3c6a5" />
+          </mesh>
+        </group>
 
         {/* Right Arm + Role Prop (Mendil / Drumstick / Zurna) */}
-        <group ref={rightArmRef} position={[0.28, 1.06, 0]}>
+        <group ref={rightArmRef} position={[0.27, 1.06, 0]}>
           <mesh position={[0, -0.18, 0]}>
-            <boxGeometry args={[0.11, 0.48, 0.11]} />
+            <boxGeometry args={[0.11, 0.42, 0.11]} />
             <meshStandardMaterial color={torsoColor} />
           </mesh>
 
-          {isHalaybasi && (
+          <mesh position={[0, -0.41, 0]}>
+            <sphereGeometry args={[0.07, 8, 6]} />
+            <meshStandardMaterial color="#f3c6a5" />
+          </mesh>
+
+          {holdsMendil && (
             <mesh ref={mendilRef} position={[0.04, -0.44, 0.06]}>
               <planeGeometry args={[0.32, 0.32]} />
               <meshStandardMaterial
@@ -308,37 +370,48 @@ export function HalayDancer({
             </mesh>
           )}
 
-          {isDavulcu && (
+          {playsDrum && (
             <mesh ref={drumstickRef} position={[0, -0.35, 0.16]} rotation={[0.6, 0, 0]}>
               <cylinderGeometry args={[0.02, 0.02, 0.36, 6]} />
               <meshStandardMaterial color="#f59e0b" />
             </mesh>
           )}
 
-          {isZurnaci && (
-            <group position={[-0.14, -0.32, 0.25]} rotation={[Math.PI / 2.2, 0, 0.25]}>
-              <mesh>
-                <cylinderGeometry args={[0.025, 0.055, 0.46, 8]} />
-                <meshStandardMaterial color="#b45309" />
-              </mesh>
-            </group>
-          )}
         </group>
 
+        {playsZurna && (
+          <group ref={zurnaRef} position={[0, 1.29, 0.31]} rotation={[1.4, 0, 0]}>
+            <mesh position={[0, 0.12, 0]}>
+              <cylinderGeometry args={[0.045, 0.023, 0.44, 10]} />
+              <meshStandardMaterial color="#a25627" />
+            </mesh>
+            <mesh position={[0, 0.35, 0]}>
+              <cylinderGeometry args={[0.093, 0.041, 0.11, 12]} />
+              <meshStandardMaterial color="#d9a34b" metalness={0.35} />
+            </mesh>
+          </group>
+        )}
+
         {/* Davul strapped across chest */}
-        {isDavulcu && (
-          <mesh position={[0, 0.85, 0.26]} rotation={[0, 0, Math.PI / 2]}>
-            <cylinderGeometry args={[0.24, 0.24, 0.34, 14]} />
-            <meshStandardMaterial color="#92400e" />
-          </mesh>
+        {playsDrum && (
+          <group position={[0, 0.82, 0.32]} rotation={[Math.PI / 2, 0, 0]}>
+            <mesh>
+              <cylinderGeometry args={[0.24, 0.24, 0.29, 18]} />
+              <meshStandardMaterial color="#8f421d" />
+            </mesh>
+            <mesh position={[0, 0.15, 0]}>
+              <cylinderGeometry args={[0.225, 0.225, 0.018, 18]} />
+              <meshStandardMaterial color="#fde5be" />
+            </mesh>
+          </group>
         )}
       </group>
 
       {/* Overhead Floating Nameplate + Level + City/Team + White Speech Bubble */}
-      <Html
+      {showNameplate && <Html
         position={[0, isHalaybasi || isGelin ? 2.15 : 1.95, 0]}
         center
-        distanceFactor={12}
+        distanceFactor={isOnPodium ? 7 : 5}
         zIndexRange={[10, 0]}
       >
         <div className="pointer-events-none flex flex-col items-center select-none whitespace-nowrap">
@@ -403,7 +476,7 @@ export function HalayDancer({
             )}
           </div>
         </div>
-      </Html>
+      </Html>}
     </group>
   );
 }

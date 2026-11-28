@@ -1,0 +1,8 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "npm ci --prefix client",
+  "buildCommand": "npm --prefix client run build:public",
+  "outputDirectory": "client/dist-public",
+  "rewrites": [{ "source": "/yayin", "destination": "/index.html" }]
+}

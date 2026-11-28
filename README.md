@@ -13,3 +13,18 @@ npm run dev
 ```
 - Oyun ve Yayıncı Kontrol Paneli: `http://localhost:5173`
 - WebSocket / API Sunucusu: `http://localhost:3001`
+
+## TikTok yayını
+
+Panelde @ozurludiyeyorumladim hazır gelir. Hesap TikTok'ta canlıyken panelden **Bağlan**'ı seçin.
+
+- **Geliştirme:** `npm run dev` ile panel `http://localhost:5173`, yayın sahnesi `http://localhost:5173/yayin`.
+- **Yayın için:** `npm run build` ve ardından `npm start` ile panel `http://localhost:3001`, yayın sahnesi `http://localhost:3001/yayin`.
+
+Yayın yazılımına `/yayin` adresini 1080 × 1920 tarayıcı kaynağı olarak ekleyin. Kaynağın etkileşim ekranından **Yayın sesini aç**'a tıklayın. Akış sırasında yayın kaynağını ve oyun sunucusunu açık tutun. Paneli kapatabilirsiniz.
+
+Sunucu yerel bilgisayardan erişime açıktır. Demo hediyeleri ile canlı yayın geçmişi ayrıdır. Önceki sürümün verisi `server/data/memleket-stats.json` dosyasında kalır; yeni canlı geçmiş `server/data/memleket-live-stats.json` dosyasına yazılır.
+
+## Vercel
+
+Vercel ayarı herkese açık, tarayıcı içinde çalışan demo sahnesini yayınlar. Canlı TikTok bağlantısı ve yayıncı paneli yerelde çalışır. Public demo, canlı yayının oyun verisini kullanmaz.

@@ -3,7 +3,7 @@ import path from 'path';
 import type { PersistentStats } from '../../shared/types.js';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
-const STATS_FILE = path.join(DATA_DIR, 'memleket-stats.json');
+const STATS_FILE = path.join(DATA_DIR, 'memleket-live-stats.json');
 
 interface RawStatsStore {
   allTimeDiamonds: number;
@@ -38,7 +38,8 @@ export class PersistenceStore {
           cities: raw.cities && typeof raw.cities === 'object' ? raw.cities : {},
         };
       }
-    } catch {
+    } catch (error) {
+      console.error('İstatistikler okunamadı:', error);
       this.store = { ...DEFAULT_RAW, donors: {}, cities: {} };
     }
   }
@@ -51,18 +52,23 @@ export class PersistenceStore {
         if (!fs.existsSync(DATA_DIR)) {
           fs.mkdirSync(DATA_DIR, { recursive: true });
         }
-        fs.writeFileSync(STATS_FILE, JSON.stringify(this.store, null, 2), 'utf-8');
-      } catch {
-        // Ignore disk write errors to keep game loop non-blocking
+        const temporaryFile = STATS_FILE + '.tmp';
+        fs.writeFileSync(temporaryFile, JSON.stringify(this.store, null, 2), 'utf-8');
+        fs.renameSync(temporaryFile, STATS_FILE);
+      } catch (error) {
+        console.error('İstatistikler kaydedilemedi:', error);
       }
     }, 1500);
   }
 
   public recordGift(username: string, diamonds: number, plate?: string, cityName?: string): void {
-    if (diamonds <= 0) return;
+    if (!Number.isFinite(diamonds) || diamonds <= 0) return;
     this.store.allTimeDiamonds += diamonds;
     const key = username.toLowerCase();
-    this.store.donors[key] = (this.store.donors[key] || 0) + diamonds;
+    const previous = Object.hasOwn(this.store.donors, key) ? this.store.donors[key] : 0;
+    Object.defineProperty(this.store.donors, key, {
+      value: previous + diamonds, configurable: true, enumerable: true, writable: true,
+    });
 
     if (plate && cityName) {
       const existing = this.store.cities[plate] || { name: cityName, diamonds: 0 };

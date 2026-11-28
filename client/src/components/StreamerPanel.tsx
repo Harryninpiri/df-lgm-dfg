@@ -96,7 +96,7 @@ export function StreamerPanel({
   onTestGift,
   onTestChat,
 }: StreamerPanelProps) {
-  const [tiktokUser, setTiktokUser] = useState('');
+  const [tiktokUser, setTiktokUser] = useState('ozurludiyeyorumladim');
   const [wsBridgeUrl, setWsBridgeUrl] = useState('');
   const [showBridgeInput, setShowBridgeInput] = useState(false);
   const [testUser, setTestUser] = useState('Ebru46');
@@ -119,6 +119,9 @@ export function StreamerPanel({
   return (
     <aside className="flex w-full max-w-[440px] flex-col gap-3 rounded-2xl border border-white/10 bg-[#11162b]/90 p-4 shadow-2xl backdrop-blur-xl">
       {/* Header */}
+      <a href="/yayin" target="_blank" rel="noopener noreferrer" className="rounded-lg bg-violet-500/20 px-3 py-2 text-center text-xs font-bold text-violet-200">
+        Yayın sahnesini ayrı aç
+      </a>
       <div className="flex items-center justify-between border-b border-white/10 pb-3">
         <div>
           <h1 className="text-lg font-black tracking-tight text-white">Yayıncı Kontrol Paneli</h1>
@@ -196,7 +199,7 @@ export function StreamerPanel({
             </button>
           ) : (
             <button
-              onClick={() => onConnectTikTok(tiktokUser, showBridgeInput ? wsBridgeUrl : undefined)}
+              onClick={() => onConnectTikTok(tiktokUser.trim(), showBridgeInput ? wsBridgeUrl.trim() || undefined : undefined)}
               className="rounded-lg bg-gradient-to-r from-pink-500 to-rose-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-lg shadow-pink-600/25 hover:brightness-110"
             >
               Bağlan

@@ -177,6 +177,8 @@ export interface GameStateSnapshot {
   lastRoundSummary: RoundSummary | null;
 }
 
+export type CrowdReactionKind = 'applause' | 'mendil' | 'shield' | 'shatter' | 'boost' | 'celebrate';
+
 export interface VisualEvent {
   id: string;
   type:
@@ -199,6 +201,7 @@ export interface VisualEvent {
   repeatCount?: number;
   isStreakProgress?: boolean;
   cozkuTriggered?: boolean;
+  crowdReaction?: CrowdReactionKind;
   banner?: BannerAlert;
   ttsText?: string;
   soundCue?:
@@ -210,7 +213,8 @@ export interface VisualEvent {
     | 'galaxy'
     | 'join'
     | 'confetti'
-    | 'winner';
+    | 'winner'
+    | 'applause';
   timestamp: number;
 }
 

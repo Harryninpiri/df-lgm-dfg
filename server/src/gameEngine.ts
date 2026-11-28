@@ -8,6 +8,7 @@ import type {
   GameStateSnapshot,
   GiftActionType,
   PlayerState,
+  PersistentStats,
   RoleAssignments,
   RoundSummary,
   SceneTheme,
@@ -18,7 +19,11 @@ import type {
 } from '../../shared/types.js';
 import { getPresetGiftMeta, mapTikTokGift } from './giftMapper.js';
 import { sanitizeComment } from './moderation.js';
-import { PersistenceStore } from './persistence.js';
+export interface GameStatsStore {
+  recordGift(username: string, diamonds: number, plate?: string, cityName?: string): void;
+  recordRoundCompleted(): void;
+  getStats(): PersistentStats;
+}
 
 const AVATAR_COLORS = [
   '#f43f5e',
@@ -56,11 +61,12 @@ export interface IncomingGiftPayload {
   giftType: number;
   repeatEnd: boolean;
   groupId?: string;
+  simulated?: boolean;
 }
 
 interface PendingStreak {
   payload: IncomingGiftPayload;
-  timeout: NodeJS.Timeout;
+  timeout: ReturnType<typeof setTimeout>;
 }
 
 export class GameEngine {
@@ -89,7 +95,6 @@ export class GameEngine {
     totalLikes: 0,
     totalGifts: 0,
   };
-  private persistence = new PersistenceStore();
 
   private roles: RoleAssignments = {
     halaybasi: null,
@@ -115,12 +120,13 @@ export class GameEngine {
   };
 
   private activeStreaks = new Map<string, PendingStreak>();
-  private completedStreaks = new Set<string>();
+  private completedStreaks = new Map<string, ReturnType<typeof setTimeout>>();
   private eventSeq = 0;
 
   constructor(
     private readonly onStateChange: (snapshot: GameStateSnapshot) => void,
-    private readonly onVisualEvent: (event: VisualEvent) => void
+    private readonly onVisualEvent: (event: VisualEvent) => void,
+    private readonly persistence: GameStatsStore
   ) {}
 
   private nextEventId(): string {
@@ -138,6 +144,7 @@ export class GameEngine {
   }
 
   public setMode(mode: GameMode): void {
+    if (this.mode !== mode) this.duel = null;
     this.mode = mode;
     // Ensure players have valid assignments in the newly picked mode
     for (const player of this.players.values()) {
@@ -149,6 +156,7 @@ export class GameEngine {
         const plate = defaults[Math.floor(Math.random() * defaults.length)];
         player.plate = plate;
         player.cityName = PROVINCE_MAP[plate]?.name;
+        player.region = getRegionByPlate(plate);
       }
     }
     this.emitVisualEvent({
@@ -225,8 +233,8 @@ export class GameEngine {
   public startDuel(): void {
     const now = Date.now();
     const sortedPlayers = [...this.players.values()].sort((a, b) => b.diamonds - a.diamonds);
-    let sideA = { id: 'a', label: '@Ebru46', score: 0 };
-    let sideB = { id: 'b', label: '@Mehmet26', score: 0 };
+    let sideA;
+    let sideB;
 
     if (this.mode === 'memleket') {
       const cities = this.getCityScores();
@@ -240,6 +248,24 @@ export class GameEngine {
     } else if (sortedPlayers.length >= 2) {
       sideA = { id: sortedPlayers[0].id, label: `@${sortedPlayers[0].username}`, score: 0 };
       sideB = { id: sortedPlayers[1].id, label: `@${sortedPlayers[1].username}`, score: 0 };
+    }
+
+    if (!sideA || !sideB) {
+      this.emitVisualEvent({
+        id: this.nextEventId(),
+        type: 'announcement',
+        username: 'Yayıncı',
+        nickname: 'Yayıncı',
+        banner: {
+          id: this.nextEventId(),
+          title: 'Kapışma başlatılamadı',
+          subtitle: 'İki oyuncu veya iki şehir gerekiyor.',
+          variant: 'role',
+          createdAt: now,
+        },
+        timestamp: now,
+      });
+      return;
     }
 
     this.duel = {
@@ -270,6 +296,7 @@ export class GameEngine {
   }
 
   public setRoundDuration(seconds: number): void {
+    if (!Number.isFinite(seconds)) return;
     const clamped = Math.max(30, Math.min(3600, Math.floor(seconds)));
     this.roundDurationSec = clamped;
     this.roundEndsAt = Date.now() + clamped * 1000;
@@ -324,6 +351,7 @@ export class GameEngine {
         username: winner,
         nickname: winner,
         soundCue: 'winner',
+        crowdReaction: 'celebrate',
         ttsText:
           winner === 'Berabere'
             ? 'Halay kapışması berabere bitti!'
@@ -344,6 +372,15 @@ export class GameEngine {
     }
 
     for (const player of this.players.values()) {
+      if (player.lastCommentAt && now - player.lastCommentAt >= 5500) {
+        player.lastCommentAt = undefined;
+        player.lastComment = undefined;
+        changed = true;
+      }
+      if (player.auraUntil && now >= player.auraUntil) {
+        player.auraUntil = undefined;
+        changed = true;
+      }
       if (player.activeStreak && now - player.activeStreak.updatedAt > 5000) {
         player.activeStreak = undefined;
         changed = true;
@@ -368,8 +405,11 @@ export class GameEngine {
     let winnerSubtitle = 'Yeni tur başlıyor, herkes piste!';
 
     if (this.mode === 'memleket') {
-      const topCity = this.getCityScores()[0];
-      if (topCity && topCity.diamonds > 0) {
+      const [topCity, secondCity] = this.getCityScores();
+      if (topCity && topCity.diamonds > 0 && topCity.diamonds === secondCity?.diamonds) {
+        winnerTitle = 'Memleket Turu Berabere!';
+        winnerSubtitle = 'Lider şehirler turu eşit puanla tamamladı.';
+      } else if (topCity && topCity.diamonds > 0) {
         winnerTitle = `${topCity.plate} ${topCity.name} Şampiyon!`;
         winnerSubtitle = `${topCity.diamonds.toLocaleString('tr-TR')} elmas ile turun kazanan memleketi!`;
       } else {
@@ -413,6 +453,7 @@ export class GameEngine {
       username: sortedPlayers[0]?.username ?? 'Memleket',
       nickname: sortedPlayers[0]?.nickname ?? 'Memleket',
       soundCue: 'winner',
+      crowdReaction: 'celebrate',
       ttsText: `${winnerTitle} ${winnerSubtitle}`,
       banner: {
         id: this.nextEventId(),
@@ -424,13 +465,14 @@ export class GameEngine {
       timestamp: now,
     });
 
-    this.persistence.recordRoundCompleted();
+    if (this.connection.mode === 'live') this.persistence.recordRoundCompleted();
 
     // Reset round-specific scores & 6 dynamic roles for the new round
     this.roundNumber += 1;
     this.roundEndsAt = now + this.roundDurationSec * 1000;
     this.teamScores = { kiz: 0, oglan: 0 };
     this.cityDiamonds.clear();
+    this.agaPlayerId = null;
     this.effects = {
       speedBoostUntil: 0,
       mendilUntil: 0,
@@ -456,6 +498,29 @@ export class GameEngine {
       player.roles = [];
     }
 
+    this.emitState();
+  }
+
+  public resetSession(): void {
+    for (const streak of this.activeStreaks.values()) clearTimeout(streak.timeout);
+    this.activeStreaks.clear();
+    for (const timer of this.completedStreaks.values()) clearTimeout(timer);
+    this.completedStreaks.clear();
+    this.players.clear();
+    this.uniqueViewerIds.clear();
+    this.cityDiamonds.clear();
+    this.teamScores = { kiz: 0, oglan: 0 };
+    this.sessionStats = { totalDiamonds: 0, uniqueViewers: 0, totalChats: 0, totalLikes: 0, totalGifts: 0 };
+    this.lastJoinedUsername = null;
+    this.lastRoundSummary = null;
+    this.roundNumber = 1;
+    this.roundEndsAt = Date.now() + this.roundDurationSec * 1000;
+    this.duel = null;
+    this.cozkuMeter = 0;
+    this.cozkuFeverUntil = 0;
+    this.effects = { speedBoostUntil: 0, mendilUntil: 0, mendilHolderId: null, shieldUntil: 0, weddingConvoyUntil: 0 };
+    this.roles = { halaybasi: null, sagdic: null, gelin: null, damat: null, davulcu: null, zurnaci: null };
+    this.agaPlayerId = null;
     this.emitState();
   }
 
@@ -608,7 +673,8 @@ export class GameEngine {
     if (this.isBanned(username)) return;
     const { player } = this.ensurePlayer(userId, username, nickname, 1, avatarUrl);
     const now = Date.now();
-    this.sessionStats.totalLikes += Math.max(1, likeCount);
+    likeCount = Number.isFinite(likeCount) ? Math.max(1, Math.floor(likeCount)) : 1;
+    this.sessionStats.totalLikes += likeCount;
 
     // Coşku (Tap-Tap) Bar: reaches 100 -> 12s Fever Mode
     let cozkuTriggered = false;
@@ -629,6 +695,7 @@ export class GameEngine {
       nickname: player.nickname,
       repeatCount: likeCount,
       cozkuTriggered,
+      crowdReaction: cozkuTriggered ? 'boost' : undefined,
       soundCue: cozkuTriggered ? 'davul' : undefined,
       ttsText: cozkuTriggered ? 'Coşku barı doldu! Meydan alev alev, halay hızlandı!' : undefined,
       banner: cozkuTriggered
@@ -679,8 +746,11 @@ export class GameEngine {
     }
 
     // Prevent duplicate completion if TikTok repeats repeatEnd
-    if (payload.groupId && this.completedStreaks.has(streakKey)) {
-      return;
+    const completed = this.completedStreaks.get(streakKey);
+    if (completed) {
+      if (payload.groupId || payload.repeatEnd) return;
+      clearTimeout(completed);
+      this.completedStreaks.delete(streakKey);
     }
 
     const existing = this.activeStreaks.get(streakKey);
@@ -691,8 +761,7 @@ export class GameEngine {
     if (payload.repeatEnd) {
       this.activeStreaks.delete(streakKey);
       if (payload.groupId) {
-        this.completedStreaks.add(streakKey);
-        setTimeout(() => this.completedStreaks.delete(streakKey), 30_000);
+        this.rememberCompletedStreak(streakKey);
       }
       this.commitGift(payload);
       return;
@@ -724,11 +793,16 @@ export class GameEngine {
       const pending = this.activeStreaks.get(streakKey);
       if (pending) {
         this.activeStreaks.delete(streakKey);
-        this.commitGift({ ...pending.payload, repeatEnd: true });
+        this.rememberCompletedStreak(streakKey);
+        if (!this.isBanned(pending.payload.username)) this.commitGift(pending.payload);
       }
     }, 4500);
 
     this.activeStreaks.set(streakKey, { payload, timeout });
+  }
+
+  private rememberCompletedStreak(key: string): void {
+    this.completedStreaks.set(key, setTimeout(() => this.completedStreaks.delete(key), 30_000));
   }
 
   public triggerTestGift(action: GiftActionType, username = 'TestIzleyici', repeatCount = 1): void {
@@ -744,6 +818,7 @@ export class GameEngine {
       repeatCount,
       giftType: 0,
       repeatEnd: true,
+      simulated: true,
     });
   }
 
@@ -752,8 +827,9 @@ export class GameEngine {
     const { player } = this.ensurePlayer(payload.userId, payload.username, payload.nickname, payload.level, payload.avatarUrl);
     player.activeStreak = undefined;
     const mapped = mapTikTokGift(payload.giftName, payload.diamondCount, this.giftOverrides);
-    const unitDiamonds = Math.max(1, payload.diamondCount || mapped.defaultDiamonds);
-    const repeat = Math.max(1, payload.repeatCount || 1);
+    const unitDiamonds = Number.isFinite(payload.diamondCount) && payload.diamondCount > 0
+      ? payload.diamondCount : mapped.defaultDiamonds;
+    const repeat = Number.isFinite(payload.repeatCount) ? Math.max(1, Math.floor(payload.repeatCount)) : 1;
     const totalDiamonds = unitDiamonds * repeat;
 
     player.diamonds += totalDiamonds;
@@ -771,7 +847,7 @@ export class GameEngine {
       player.region = getRegionByPlate(fallback);
     }
 
-    this.persistence.recordGift(player.username, totalDiamonds, player.plate, player.cityName);
+    if (!payload.simulated) this.persistence.recordGift(player.username, totalDiamonds, player.plate, player.cityName);
 
     // Update active 1v1 duel if applicable
     if (this.duel && !this.duel.winnerLabel && now < this.duel.endsAt) {
@@ -834,6 +910,7 @@ export class GameEngine {
     let bannerSubtitle = `+${totalDiamonds.toLocaleString('tr-TR')} Elmas`;
     let bannerVariant: 'gift' | 'role' | 'shield' | 'galaxy' = 'gift';
     let ttsText: string | undefined;
+    let crowdReaction: VisualEvent['crowdReaction'];
     let roleOverride: Partial<RoleAssignments> = {};
 
     switch (mapped.action) {
@@ -851,8 +928,9 @@ export class GameEngine {
       }
       case 'finger_heart': {
         player.fingerHeartCount += repeat;
-        this.effects.speedBoostUntil = now + 5000;
+        this.effects.speedBoostUntil = Math.max(this.effects.speedBoostUntil, now + 5000);
         soundCue = 'davul';
+        crowdReaction = 'boost';
         const currentDavulcu = this.roles.davulcu ? this.players.get(this.roles.davulcu) : null;
         if (!currentDavulcu || player.fingerHeartCount >= currentDavulcu.fingerHeartCount) {
           roleOverride.davulcu = player.id;
@@ -867,6 +945,10 @@ export class GameEngine {
         const currentGelin = this.roles.gelin ? this.players.get(this.roles.gelin) : null;
         if (!currentGelin || player.perfumeCount >= currentGelin.perfumeCount) {
           roleOverride.gelin = player.id;
+          if (currentGelin?.id !== player.id) {
+            crowdReaction = 'applause';
+            soundCue = 'applause';
+          }
           bannerTitle = `GELİN HANIM - @${player.username}!`;
           bannerSubtitle = 'Gelinlik ve duvağıyla kürsüde!';
           bannerVariant = 'role';
@@ -879,6 +961,10 @@ export class GameEngine {
         const currentDamat = this.roles.damat ? this.players.get(this.roles.damat) : null;
         if (!currentDamat || player.donutCount >= currentDamat.donutCount) {
           roleOverride.damat = player.id;
+          if (currentDamat?.id !== player.id) {
+            crowdReaction = 'applause';
+            soundCue = 'applause';
+          }
           bannerTitle = `DAMAT BEY - @${player.username}!`;
           bannerSubtitle = 'Smokiniyle Gelin yanında!';
           bannerVariant = 'role';
@@ -898,11 +984,13 @@ export class GameEngine {
           bannerSubtitle = 'Kapı Tut kalkanı aktif — mendil çalınamadı!';
           bannerVariant = 'shield';
           soundCue = 'shield';
+          crowdReaction = 'shield';
         } else {
           this.effects.mendilHolderId = player.id;
           this.effects.mendilUntil = now + 60_000;
           roleOverride.halaybasi = player.id;
           soundCue = 'mendil';
+          crowdReaction = 'mendil';
           bannerTitle = `MENDİL EL DEĞİŞTİRDİ!`;
           bannerSubtitle = `@${player.username} 60 sn Halaybaşı!`;
           bannerVariant = 'role';
@@ -912,6 +1000,7 @@ export class GameEngine {
       }
       case 'hand_hearts': {
         soundCue = 'shield';
+        crowdReaction = 'shield';
         if (this.mode === 'kiz_oglan') {
           const side: TeamSide = player.team ?? 'kiz';
           this.effects.shieldOwnerSide = side;
@@ -935,8 +1024,9 @@ export class GameEngine {
         break;
       }
       case 'sunglasses': {
+        if (!brokeShield) soundCue = 'confetti';
         if (brokeShield) {
-          soundCue = 'shatter';
+          crowdReaction = 'shatter';
           bannerTitle = `KAPI AÇILDI - @${player.username}!`;
           bannerSubtitle = 'Kapı Tut koruması kırıldı!';
           bannerVariant = 'shield';
@@ -944,6 +1034,7 @@ export class GameEngine {
           this.emitVisualEvent({
             id: this.nextEventId(),
             type: 'shield_break',
+            soundCue: 'shatter',
             username: player.username,
             nickname: player.nickname,
             timestamp: now,
@@ -961,6 +1052,7 @@ export class GameEngine {
         this.effects.mendilUntil = Math.max(this.effects.mendilUntil, now + 60_000);
         roleOverride.halaybasi = player.id;
         soundCue = 'galaxy';
+        crowdReaction = 'celebrate';
         bannerTitle = `DÜĞÜN ALAYI! - @${player.username}`;
         bannerSubtitle = `${mapped.displayName} (+${totalDiamonds.toLocaleString('tr-TR')} Elmas) ile şeref kürsüsünde!`;
         bannerVariant = 'galaxy';
@@ -969,6 +1061,7 @@ export class GameEngine {
       }
       default: {
         soundCue = 'confetti';
+        crowdReaction = 'celebrate';
         bannerTitle = `ÇİÇEK YAĞMURU - @${player.username}`;
         bannerSubtitle = `${mapped.displayName} (+${totalDiamonds} Elmas)`;
         break;
@@ -987,6 +1080,7 @@ export class GameEngine {
       diamonds: totalDiamonds,
       repeatCount: repeat,
       isStreakProgress: false,
+      crowdReaction,
       soundCue,
       ttsText,
       banner: {
@@ -1010,6 +1104,7 @@ export class GameEngine {
       username: 'Yayıncı',
       nickname: 'Yayıncı',
       soundCue: 'confetti',
+      crowdReaction: 'celebrate',
       banner: {
         id: this.nextEventId(),
         title: 'TAKILAR VE KONFETİ YAĞIYOR!',

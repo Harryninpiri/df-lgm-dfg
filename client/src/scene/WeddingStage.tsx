@@ -5,7 +5,7 @@ import { EffectComposer, Bloom } from '@react-three/postprocessing';
 import * as THREE from 'three';
 import type { GameStateSnapshot, GraphicsQuality, PlayerState, VisualEvent } from '@shared/types';
 import { VillageSquare } from './VillageSquare';
-import { HalayDancer } from './HalayDancer';
+import { HalayDancer, type StageReaction } from './HalayDancer';
 import { WeddingEffects } from './WeddingEffects';
 
 interface WeddingStageProps {
@@ -13,6 +13,7 @@ interface WeddingStageProps {
   quality: GraphicsQuality;
   autoCamera: boolean;
   latestEvent: VisualEvent | null;
+  reaction: StageReaction | null;
   confettiBurstKey: number;
   fireworkBurstKey: number;
   shatterBurstKey: number;
@@ -47,6 +48,7 @@ function HalayCrowd({
   quality,
   autoCamera,
   latestEvent,
+  reaction,
   confettiBurstKey,
   fireworkBurstKey,
   shatterBurstKey,
@@ -73,6 +75,11 @@ function HalayCrowd({
     if (!latestEvent || latestEvent.id === lastEventIdRef.current) return;
     lastEventIdRef.current = latestEvent.id;
 
+    if (latestEvent.type === 'fireworks') {
+      directorRef.current = { mode: 'fireworks_wide', expiresAt: Date.now() + 4400, targetUsername: null, podiumAngleOffset: 0 };
+      return;
+    }
+
     const isGiftTriggered =
       latestEvent.type === 'gift' ||
       latestEvent.type === 'shield_break' ||
@@ -91,7 +98,7 @@ function HalayCrowd({
       return;
     }
 
-    if (latestEvent.type === 'shield_break' || latestEvent.giftAction === 'hand_hearts' || latestEvent.giftAction === 'sunglasses') {
+    if (latestEvent.type === 'shield_break' || latestEvent.crowdReaction === 'shield' || latestEvent.crowdReaction === 'shatter') {
       directorRef.current = {
         mode: 'shield_focus',
         expiresAt: t + 3800,
@@ -109,8 +116,8 @@ function HalayCrowd({
       latestEvent.giftAction === 'cap_mustache'
     ) {
       const angleMap: Record<string, number> = {
-        rose: 0.45,
-        finger_heart: -0.55,
+        rose: -0.55,
+        finger_heart: 0.55,
         perfume: -0.22,
         donut: 0.22,
         cap_mustache: 0,
@@ -155,11 +162,11 @@ function HalayCrowd({
 
     for (const roleKey of roleOrder) {
       const pid = gameState.roles[roleKey];
-      if (!pid || placedIds.has(pid)) continue;
+      if (!pid) continue;
       const p = gameState.players.find((pl) => pl.id === pid);
       if (p) {
         const slot = PODIUM_SLOTS[roleKey];
-        podium.push({ player: p, pos: slot.pos, angle: slot.angle });
+        podium.push({ player: { ...p, roles: [roleKey] }, pos: slot.pos, angle: slot.angle });
         placedIds.add(pid);
       }
     }
@@ -253,7 +260,8 @@ function HalayCrowd({
 
     if (ringGroupRef.current) {
       if (gameState.mode !== 'kiz_oglan') {
-        ringGroupRef.current.rotation.y += delta * 0.24 * speedMultiplier;
+        const reactionActive = reaction && performance.now() - reaction.startedAt < 2300;
+        ringGroupRef.current.rotation.y += delta * (reactionActive ? 0.06 : 0.24) * speedMultiplier;
       } else {
         ringGroupRef.current.rotation.y = Math.sin(elapsed * 0.8) * 0.06;
       }
@@ -287,7 +295,7 @@ function HalayCrowd({
       desiredTarget.set(0, 1.9, -0.4);
     } else if (activeMode === 'podium_focus') {
       const orbitAngle = dir.podiumAngleOffset + Math.sin(elapsed * 0.7) * 0.22;
-      const radius = 8.4;
+      const radius = latestEvent?.crowdReaction === 'applause' ? 10.8 : 9.6;
       desiredPos.set(
         Math.sin(orbitAngle) * radius,
         4.35 + Math.sin(elapsed * 0.9) * 0.25,
@@ -381,7 +389,7 @@ function HalayCrowd({
 
       {podiumDancers.map((item, i) => (
         <HalayDancer
-          key={item.player.id}
+          key={item.player.roles[0] + ':' + item.player.id}
           player={item.player}
           targetPosition={item.pos}
           facingAngle={item.angle}
@@ -391,6 +399,7 @@ function HalayCrowd({
           indexOffset={i}
           mode={gameState.mode}
           showSpeechBubbles={true}
+          reaction={reaction}
         />
       ))}
 
@@ -406,6 +415,7 @@ function HalayCrowd({
             speedMultiplier={speedMultiplier}
             indexOffset={i}
             mode={gameState.mode}
+            reaction={reaction}
             showSpeechBubbles={i < 18 || Boolean(item.player.lastCommentAt && Date.now() - item.player.lastCommentAt < 5000)}
           />
         ))}
@@ -439,6 +449,7 @@ function HalayCrowd({
 export function WeddingStage(props: WeddingStageProps) {
   return (
     <Canvas
+      fallback={<div className="p-4 text-white">Yayın sahnesi için WebGL donanım hızlandırmasını açın.</div>}
       shadows={props.quality === 'pc_pro'}
       dpr={props.quality === 'pc_pro' ? [1, 2] : [1, 1]}
       camera={{ position: [0, 7.6, 13.4], fov: 46, near: 0.1, far: 100 }}

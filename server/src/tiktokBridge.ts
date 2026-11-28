@@ -11,33 +11,42 @@ export class TikTokBridge {
   private shouldReconnect = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempts = 0;
+  private generation = 0;
 
   constructor(private readonly engine: GameEngine) {}
 
   public async connect(rawUsername: string, wsBridgeUrl?: string): Promise<void> {
-    await this.disconnectInternal(false);
-
-    const username = rawUsername.replace(/^@/, '').trim();
-    if (!username && !wsBridgeUrl) {
+    const expectedGeneration = this.generation + 1;
+    await this.disconnect();
+    if (this.generation !== expectedGeneration) return;
+    const username = rawUsername.trim().replace(/^@/, '').toLowerCase();
+    const bridgeUrl = wsBridgeUrl?.trim() || undefined;
+    if (!username && !bridgeUrl) {
       this.engine.updateConnectionStatus({
         mode: 'error',
-        errorMessage: 'Lütfen geçerli bir TikTok @kullanici_adi girin.',
+        errorMessage: 'Lütfen geçerli bir TikTok kullanıcı adı girin.',
       });
       return;
     }
 
     this.activeUsername = username;
-    this.activeWsBridgeUrl = wsBridgeUrl;
+    this.activeWsBridgeUrl = bridgeUrl;
     this.shouldReconnect = true;
+    await this.openConnection(username, bridgeUrl);
+  }
+
+  private async openConnection(username: string, wsBridgeUrl?: string): Promise<void> {
+    const generation = ++this.generation;
     this.engine.updateConnectionStatus({
       mode: 'connecting',
       tiktokUsername: username,
+      viewerCount: 0,
       errorMessage: undefined,
       provider: wsBridgeUrl ? 'euler-ws' : 'tiktok-live-connector',
     });
 
     if (wsBridgeUrl && wsBridgeUrl.trim().length > 0) {
-      this.connectExternalWebSocket(wsBridgeUrl.trim(), username);
+      this.connectExternalWebSocket(wsBridgeUrl, username, generation);
       return;
     }
 
@@ -53,6 +62,7 @@ export class TikTokBridge {
       const emitter = conn as unknown as EventEmitter;
 
       emitter.on(ControlEvent.CONNECTED, (state: unknown) => {
+        if (generation !== this.generation) return;
         this.reconnectAttempts = 0;
         const roomState = state as { roomInfo?: { user_count?: number } } | undefined;
         this.engine.updateConnectionStatus({
@@ -65,12 +75,14 @@ export class TikTokBridge {
       });
 
       emitter.on(ControlEvent.DISCONNECTED, () => {
+        if (generation !== this.generation) return;
         if (this.connection === conn) {
           this.scheduleReconnect();
         }
       });
 
       emitter.on(ControlEvent.ERROR, (err: any) => {
+        if (generation !== this.generation) return;
         const message =
           err instanceof Error
             ? err.message
@@ -83,6 +95,7 @@ export class TikTokBridge {
       });
 
       emitter.on(WebcastEvent.CHAT, (data: any) => {
+        if (generation !== this.generation) return;
         const { userId, uname, nickname, level, avatarUrl } = this.extractUser(data);
         const comment = String(data.content ?? data.comment ?? '').trim();
         if (comment) {
@@ -91,6 +104,7 @@ export class TikTokBridge {
       });
 
       emitter.on(WebcastEvent.GIFT, (data: any) => {
+        if (generation !== this.generation) return;
         const { userId, uname, nickname, level, avatarUrl } = this.extractUser(data);
         const giftObj = data.gift || data.giftDetails || data.extendedGiftInfo || {};
         const giftId = data.giftId ?? giftObj.id ?? giftObj.giftId ?? 'unknown';
@@ -102,7 +116,7 @@ export class TikTokBridge {
         );
         const repeatCount = Number(data.repeatCount ?? 1);
         const giftType = Number(
-          giftObj.type ?? giftObj.giftType ?? data.giftType ?? (giftObj.combo ? 1 : 0)
+          giftObj.combo ? 1 : (giftObj.type ?? giftObj.giftType ?? data.giftType ?? 0)
         );
         const repeatEnd = data.repeatEnd === 1 || data.repeatEnd === true;
         const groupId = data.groupId ? String(data.groupId) : undefined;
@@ -124,42 +138,50 @@ export class TikTokBridge {
       });
 
       emitter.on(WebcastEvent.LIKE, (data: any) => {
+        if (generation !== this.generation) return;
         const { userId, uname, nickname, avatarUrl } = this.extractUser(data);
         const likeCount = Number(data.count ?? data.likeCount ?? 1);
         this.engine.handleLike(userId, uname, nickname, likeCount, avatarUrl);
       });
 
       emitter.on(WebcastEvent.MEMBER, (data: any) => {
+        if (generation !== this.generation) return;
         const { userId, uname, nickname, level, avatarUrl } = this.extractUser(data);
         this.engine.handleMemberJoin(userId, uname, nickname, level, avatarUrl);
       });
 
       emitter.on(WebcastEvent.FOLLOW, (data: any) => {
+        if (generation !== this.generation) return;
         const { userId, uname, nickname, avatarUrl } = this.extractUser(data);
         this.engine.handleSocial('follow', userId, uname, nickname, avatarUrl);
       });
 
       emitter.on(WebcastEvent.SHARE, (data: any) => {
+        if (generation !== this.generation) return;
         const { userId, uname, nickname, avatarUrl } = this.extractUser(data);
         this.engine.handleSocial('share', userId, uname, nickname, avatarUrl);
       });
 
       emitter.on(WebcastEvent.ROOM_USER, (data: any) => {
+        if (generation !== this.generation) return;
         const rawCount = data?.totalUser ?? data?.viewerCount ?? data?.total;
         const parsed = Number(rawCount);
-        if (Number.isFinite(parsed) && parsed > 0) {
+        if (Number.isFinite(parsed) && parsed >= 0) {
           this.engine.updateConnectionStatus({ viewerCount: parsed });
         }
       });
 
       await conn.connect();
+      if (generation !== this.generation) await conn.disconnect();
     } catch (err) {
+      if (generation !== this.generation) return;
       const msg = err instanceof Error ? err.message : String(err);
       this.engine.updateConnectionStatus({
         mode: 'error',
         tiktokUsername: username,
         errorMessage: `Canlı yayına bağlanılamadı (@${username} yayında olmayabilir): ${msg}`,
       });
+      this.scheduleReconnect();
     }
   }
 
@@ -167,12 +189,14 @@ export class TikTokBridge {
    * EulerStream / TikFinity compatible WebSocket bridge adapter.
    * Accepts JSON packets with { event: 'chat'|'gift'|'like'|'member'|'follow'|'share', data: ... }
    */
-  private connectExternalWebSocket(url: string, username: string): void {
+  private connectExternalWebSocket(url: string, username: string, generation: number): void {
     try {
-      const ws = new WebSocket(url);
+      const ws = new WebSocket(url, { handshakeTimeout: 10000, maxPayload: 1024 * 1024 });
       this.wsBridge = ws;
 
       ws.on('open', () => {
+        if (generation !== this.generation) return;
+        this.reconnectAttempts = 0;
         this.engine.updateConnectionStatus({
           mode: 'live',
           tiktokUsername: username || 'Euler/TikFinity',
@@ -183,35 +207,36 @@ export class TikTokBridge {
       });
 
       ws.on('message', (raw) => {
+        if (generation !== this.generation) return;
         try {
           const msg = JSON.parse(raw.toString()) as { event?: string; type?: string; data?: any };
           const ev = (msg.event ?? msg.type ?? '').toLowerCase();
           const data = msg.data ?? msg;
-          const uname = String(data.uniqueId ?? data.username ?? 'izleyici');
-          const nickname = String(data.nickname ?? uname);
-          const userId = String(data.userId ?? uname);
+          const { uname, nickname, userId, level, avatarUrl } = this.extractUser(data);
 
-          if (ev === 'chat' && data.comment) {
-            this.engine.handleChat(userId, uname, nickname, String(data.comment), Number(data.level ?? 1));
+          const comment = data.comment ?? data.content;
+          if (ev === 'chat' && typeof comment === 'string' && comment.trim()) {
+            this.engine.handleChat(userId, uname, nickname, comment, level, avatarUrl);
           } else if (ev === 'gift') {
+            const gift = data.gift ?? data.giftDetails ?? {};
             this.engine.handleIncomingGift({
               userId,
               username: uname,
               nickname,
-              giftId: data.giftId ?? data.giftName ?? 'gift',
-              giftName: String(data.giftName ?? 'Gift'),
-              diamondCount: Number(data.diamondCount ?? 1),
+              giftId: data.giftId ?? gift.id ?? data.giftName ?? 'gift',
+              giftName: String(data.giftName ?? gift.name ?? 'Gift'),
+              diamondCount: Number(data.diamondCount ?? gift.diamondCount ?? 1),
               repeatCount: Number(data.repeatCount ?? 1),
-              giftType: Number(data.giftType ?? 0),
-              repeatEnd: Boolean(data.repeatEnd ?? true),
+              giftType: Number(gift.combo ? 1 : (data.giftType ?? gift.type ?? 0)),
+              repeatEnd: data.repeatEnd === undefined || [true, 1, '1', 'true'].includes(data.repeatEnd),
               groupId: data.groupId ? String(data.groupId) : undefined,
             });
           } else if (ev === 'like') {
-            this.engine.handleLike(userId, uname, nickname, Number(data.likeCount ?? 1));
+            this.engine.handleLike(userId, uname, nickname, Number(data.likeCount ?? data.count ?? 1), avatarUrl);
           } else if (ev === 'member') {
-            this.engine.handleMemberJoin(userId, uname, nickname);
+            this.engine.handleMemberJoin(userId, uname, nickname, level, avatarUrl);
           } else if (ev === 'follow' || ev === 'share') {
-            this.engine.handleSocial(ev, userId, uname, nickname);
+            this.engine.handleSocial(ev, userId, uname, nickname, avatarUrl);
           }
         } catch {
           // Ignore malformed bridge frames
@@ -219,6 +244,7 @@ export class TikTokBridge {
       });
 
       ws.on('error', (err) => {
+        if (generation !== this.generation) return;
         this.engine.updateConnectionStatus({
           mode: 'error',
           errorMessage: `WebSocket köprüsü hatası: ${err.message}`,
@@ -226,8 +252,10 @@ export class TikTokBridge {
       });
 
       ws.on('close', () => {
+        if (generation !== this.generation) return;
         if (this.wsBridge === ws) {
-          this.engine.updateConnectionStatus({ mode: 'idle', viewerCount: 0 });
+          this.wsBridge = null;
+          this.scheduleReconnect();
         }
       });
     } catch (err) {
@@ -240,49 +268,30 @@ export class TikTokBridge {
   }
 
   public async disconnect(): Promise<void> {
-    await this.disconnectInternal(true);
+    this.generation += 1;
+    await this.disconnectInternal();
   }
 
-  private async disconnectInternal(stopReconnect: boolean): Promise<void> {
-    if (stopReconnect) {
-      this.shouldReconnect = false;
-      this.reconnectAttempts = 0;
-      if (this.reconnectTimer) {
-        clearTimeout(this.reconnectTimer);
-        this.reconnectTimer = null;
-      }
-    }
-    if (this.connection) {
-      try {
-        await this.connection.disconnect();
-      } catch {
-        // Ignore disconnect errors
-      }
-      this.connection = null;
-    }
-    if (this.wsBridge) {
-      try {
-        this.wsBridge.close();
-      } catch {
-        // Ignore close errors
-      }
-      this.wsBridge = null;
-    }
-    if (stopReconnect) {
-      this.activeUsername = null;
-      this.activeWsBridgeUrl = undefined;
-      this.engine.updateConnectionStatus({
-        mode: 'idle',
-        tiktokUsername: undefined,
-        viewerCount: 0,
-        errorMessage: undefined,
-        provider: undefined,
-      });
-    }
+  private disconnectInternal(): Promise<void> {
+    this.shouldReconnect = false;
+    this.reconnectAttempts = 0;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+    this.activeUsername = null;
+    this.activeWsBridgeUrl = undefined;
+    const connection = this.connection;
+    this.connection = null;
+    this.wsBridge?.terminate();
+    this.wsBridge = null;
+    this.engine.updateConnectionStatus({
+      mode: 'idle', tiktokUsername: undefined, viewerCount: 0,
+      errorMessage: undefined, provider: undefined,
+    });
+    return connection?.disconnect().catch(() => {}) ?? Promise.resolve();
   }
 
   private scheduleReconnect(): void {
-    if (!this.shouldReconnect || !this.activeUsername || this.reconnectTimer) return;
+    if (!this.shouldReconnect || this.activeUsername === null || this.reconnectTimer) return;
     if (this.reconnectAttempts >= 8) {
       this.engine.updateConnectionStatus({
         mode: 'error',
@@ -303,8 +312,8 @@ export class TikTokBridge {
 
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      if (this.shouldReconnect && this.activeUsername) {
-        void this.connect(this.activeUsername, this.activeWsBridgeUrl);
+      if (this.shouldReconnect && this.activeUsername !== null) {
+        void this.openConnection(this.activeUsername, this.activeWsBridgeUrl);
       }
     }, delayMs);
   }
@@ -322,13 +331,13 @@ export class TikTokBridge {
   } {
     const user = data?.user || data || {};
     const uname = String(
-      user.displayId ?? user.uniqueId ?? data?.displayId ?? data?.uniqueId ?? 'izleyici'
+      user.displayId ?? user.uniqueId ?? user.username ?? data?.displayId ?? data?.uniqueId ?? data?.username ?? 'izleyici'
     );
     const userId = String(
       user.id ?? user.userId ?? data?.userId ?? (uname !== 'izleyici' ? uname : Date.now())
     );
     const nickname = String(user.nickname ?? data?.nickname ?? uname);
-    const level = Number(user.payGrade?.level ?? user.userHonor?.level ?? 1) || 1;
+    const level = Number(user.payGrade?.level ?? user.userHonor?.level ?? data?.level ?? 1) || 1;
     const avatarUrl: string | undefined =
       user.avatarThumb?.url?.[0] ??
       user.avatarThumb?.urlList?.[0] ??

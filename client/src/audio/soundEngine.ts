@@ -1,3 +1,5 @@
+import type { VisualEvent } from '@shared/types';
+
 // Procedural Web Audio API synthesizer for authentic Davul, Zurna, and celebration cues
 
 class SoundEngine {
@@ -6,6 +8,32 @@ class SoundEngine {
   private musicEnabled = true;
   private loopTimer: number | null = null;
   private beatStep = 0;
+  private nextBeatAt = 0;
+  private lastDrumHitAt = -Infinity;
+  private zurnaUntil = 0;
+  private nextMelodyAt = 0;
+  private percussionUntil = 0;
+  private band = { drum: false, zurna: false, fast: false };
+  private output: GainNode | null = null;
+  private clapNoise: AudioBuffer | null = null;
+
+  public setBand(drum: boolean, zurna: boolean, fast: boolean): void {
+    this.band = { drum, zurna, fast };
+  }
+
+  public getDrumAccent(now: number): number {
+    return Math.max(0, 1 - (now - this.lastDrumHitAt) / 150);
+  }
+
+  public isZurnaPlaying(now: number): boolean {
+    return now < this.zurnaUntil;
+  }
+
+  public getHalayPhase(now: number): number {
+    const stepMs = this.band.fast ? 135 : 190;
+    const fraction = Math.max(0, Math.min(1, 1 - (this.nextBeatAt - now) / stepMs));
+    return (this.beatStep - 1 + fraction) * Math.PI / 2;
+  }
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -13,19 +41,26 @@ class SoundEngine {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return null;
       this.ctx = new AudioCtx();
+      this.output = this.ctx.createGain();
+      this.output.gain.value = this.muted ? 0 : 0.8;
+      const limiter = this.ctx.createDynamicsCompressor();
+      limiter.threshold.value = -12;
+      limiter.ratio.value = 6;
+      this.output.connect(limiter);
+      limiter.connect(this.ctx.destination);
     }
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
-    }
+
     return this.ctx;
   }
 
   public unlock(): void {
-    this.ensureContext();
+    const ctx = this.ensureContext();
+    if (ctx?.state === 'suspended') void ctx.resume().catch(() => {});
   }
 
   public setMuted(muted: boolean): void {
     this.muted = muted;
+    if (this.output && this.ctx) this.output.gain.setTargetAtTime(muted ? 0 : 0.8, this.ctx.currentTime, 0.015);
   }
 
   public setMusicLoop(enabled: boolean): void {
@@ -40,20 +75,29 @@ class SoundEngine {
 
   public startHalayRhythm(): void {
     if (this.loopTimer !== null) return;
+    this.nextBeatAt = performance.now();
+    const pattern = [1, 0, 2, 0, 1, 2, 0, 2, 0];
     this.loopTimer = window.setInterval(() => {
-      if (this.muted || !this.musicEnabled || !this.ctx || this.ctx.state !== 'running') return;
-      // 9/8 or 4/4 energetic halay davul pulse: Düm - tek - tek - düm - tek
-      const pattern = [1, 0, 2, 0, 1, 2, 1, 2];
-      const hit = pattern[this.beatStep % pattern.length];
-      this.beatStep += 1;
-      if (hit === 1) this.playDavulHit(0.14);
-      if (hit === 2) this.playRimTick(0.08);
-    }, 185);
+      const now = performance.now();
+      if (!this.musicEnabled || now < this.nextBeatAt) return;
+      const stepMs = this.band.fast ? 135 : 190;
+      this.nextBeatAt = Math.max(now + 1, this.nextBeatAt + stepMs);
+      const step = this.beatStep++ % pattern.length;
+      if (this.band.drum && now >= this.percussionUntil) {
+        if (pattern[step] === 1) this.playDavulHit(0.18);
+        if (pattern[step] === 2) this.playRimTick(0.09);
+      }
+      if (this.band.zurna && step === 0 && now >= this.nextMelodyAt) {
+        this.playZurna(0.095, this.band.fast);
+        this.nextMelodyAt = now + 1950;
+      }
+    }, 25);
   }
 
   private playDavulHit(gainVal = 0.35): void {
-    const ctx = this.ensureContext();
-    if (!ctx || this.muted) return;
+    this.lastDrumHitAt = performance.now();
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running' || this.muted) return;
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -63,14 +107,15 @@ class SoundEngine {
     gain.gain.setValueAtTime(gainVal, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.output!);
     osc.start(now);
     osc.stop(now + 0.25);
   }
 
   private playRimTick(gainVal = 0.15): void {
-    const ctx = this.ensureContext();
-    if (!ctx || this.muted) return;
+    this.lastDrumHitAt = performance.now();
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running' || this.muted) return;
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -80,24 +125,28 @@ class SoundEngine {
     gain.gain.setValueAtTime(gainVal, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.output!);
     osc.start(now);
     osc.stop(now + 0.06);
   }
 
   public playDavul(): void {
-    this.playDavulHit(0.45);
+    this.percussionUntil = performance.now() + 300;
+    this.playDavulHit(0.34);
     setTimeout(() => this.playRimTick(0.22), 110);
     setTimeout(() => this.playDavulHit(0.38), 220);
   }
 
-  public playZurna(): void {
-    const ctx = this.ensureContext();
-    if (!ctx || this.muted) return;
-    const now = ctx.currentTime;
-    // Hicaz-inspired expressive zurna riff
+  public playZurna(volume = 0.16, fast = false): void {
+    const nowMs = performance.now();
+    if (nowMs < this.zurnaUntil) return;
+    const step = fast ? 0.085 : 0.11;
     const notes = [587.33, 622.25, 783.99, 880.0, 783.99, 622.25, 587.33];
-    const step = 0.11;
+    this.zurnaUntil = nowMs + (notes.length * step + 0.06) * 1000;
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running' || this.muted) return;
+    const now = ctx.currentTime;
+
 
     const osc = ctx.createOscillator();
     const filter = ctx.createBiquadFilter();
@@ -113,21 +162,21 @@ class SoundEngine {
     });
 
     gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.16, now + 0.04);
-    gain.gain.setValueAtTime(0.14, now + notes.length * step - 0.08);
+    gain.gain.linearRampToValueAtTime(volume, now + 0.04);
+    gain.gain.setValueAtTime(volume * 0.85, now + notes.length * step - 0.08);
     gain.gain.exponentialRampToValueAtTime(0.001, now + notes.length * step + 0.05);
 
     osc.connect(filter);
     filter.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.output!);
 
     osc.start(now);
     osc.stop(now + notes.length * step + 0.06);
   }
 
   public playMendil(): void {
-    const ctx = this.ensureContext();
-    if (!ctx || this.muted) return;
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running' || this.muted) return;
     const now = ctx.currentTime;
     [523.25, 659.25, 783.99, 1046.5].forEach((freq, i) => {
       const osc = ctx.createOscillator();
@@ -137,15 +186,15 @@ class SoundEngine {
       gain.gain.setValueAtTime(0.16, now + i * 0.07);
       gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.07 + 0.3);
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(this.output!);
       osc.start(now + i * 0.07);
       osc.stop(now + i * 0.07 + 0.32);
     });
   }
 
   public playShield(): void {
-    const ctx = this.ensureContext();
-    if (!ctx || this.muted) return;
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running' || this.muted) return;
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -155,14 +204,14 @@ class SoundEngine {
     gain.gain.setValueAtTime(0.22, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.output!);
     osc.start(now);
     osc.stop(now + 0.36);
   }
 
   public playShatter(): void {
-    const ctx = this.ensureContext();
-    if (!ctx || this.muted) return;
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running' || this.muted) return;
     const now = ctx.currentTime;
     // Descending crystal shatter
     [1320, 980, 640, 420].forEach((freq, idx) => {
@@ -173,7 +222,7 @@ class SoundEngine {
       gain.gain.setValueAtTime(0.14, now + idx * 0.035);
       gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.035 + 0.14);
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(this.output!);
       osc.start(now + idx * 0.035);
       osc.stop(now + idx * 0.035 + 0.16);
     });
@@ -186,8 +235,8 @@ class SoundEngine {
   }
 
   public playJoin(): void {
-    const ctx = this.ensureContext();
-    if (!ctx || this.muted) return;
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running' || this.muted) return;
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -197,14 +246,14 @@ class SoundEngine {
     gain.gain.setValueAtTime(0.08, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.output!);
     osc.start(now);
     osc.stop(now + 0.13);
   }
 
   public playConfetti(): void {
-    const ctx = this.ensureContext();
-    if (!ctx || this.muted) return;
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running' || this.muted) return;
     const now = ctx.currentTime;
     [660, 880, 1100].forEach((f, i) => {
       const osc = ctx.createOscillator();
@@ -214,16 +263,45 @@ class SoundEngine {
       gain.gain.setValueAtTime(0.13, now + i * 0.05);
       gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.05 + 0.18);
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(this.output!);
       osc.start(now + i * 0.05);
       osc.stop(now + i * 0.05 + 0.2);
     });
   }
 
+  public playApplause(): void {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running' || this.muted) return;
+    if (!this.clapNoise) {
+      this.clapNoise = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * 0.13), ctx.sampleRate);
+      const samples = this.clapNoise.getChannelData(0);
+      for (let i = 0; i < samples.length; i++) {
+        const t = i / ctx.sampleRate;
+        samples[i] = (Math.random() * 2 - 1) * Math.exp(-t * 42);
+      }
+    }
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = 1500;
+    filter.Q.value = 0.65;
+    filter.connect(this.output!);
+    const start = ctx.currentTime;
+    for (let i = 0; i < 24; i++) {
+      const clap = ctx.createBufferSource();
+      clap.buffer = this.clapNoise;
+      clap.playbackRate.value = 0.8 + Math.random() * 0.45;
+      const gain = ctx.createGain();
+      gain.gain.value = 0.27 * (1 - i / 34);
+      clap.connect(gain).connect(filter);
+      clap.start(start + i * 0.088 + Math.random() * 0.095);
+      if (i === 23) clap.onended = () => filter.disconnect();
+    }
+  }
+
   public playCue(
-    cue?: 'zurna' | 'davul' | 'mendil' | 'shield' | 'shatter' | 'galaxy' | 'join' | 'confetti' | 'winner'
+    cue?: VisualEvent['soundCue']
   ): void {
-    if (!cue || this.muted) return;
+    if (!cue) return;
     switch (cue) {
       case 'zurna':
         this.playZurna();
@@ -243,6 +321,10 @@ class SoundEngine {
       case 'galaxy':
       case 'winner':
         this.playGalaxy();
+        this.playApplause();
+        break;
+      case 'applause':
+        this.playApplause();
         break;
       case 'join':
         this.playJoin();
