@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/audio/soundengine.ts","./src/audio/ttsengine.ts","./src/components/gamehud.tsx","./src/components/streamerpanel.tsx","./src/scene/halaydancer.tsx","./src/scene/villagesquare.tsx","./src/scene/weddingeffects.tsx","./src/scene/weddingstage.tsx","../shared/provinces.ts","../shared/types.ts"],"version":"5.9.3"}
