@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
+import { Html } from '@react-three/drei';
 import * as THREE from 'three';
-import type { ActiveEffectState, GraphicsQuality, SceneTheme, VisualEvent } from '@shared/types';
+import type { ActiveEffectState, GraphicsQuality, RoundSummary, SceneTheme, VisualEvent } from '@shared/types';
 
 interface WeddingEffectsProps {
   quality: GraphicsQuality;
   theme: SceneTheme;
   effects: ActiveEffectState;
   cozkuFeverUntil: number;
+  bonusRoundEndsAt: number;
+  lastRoundSummary: RoundSummary | null;
   latestEvent: VisualEvent | null;
   confettiBurstKey: number;
   fireworkBurstKey: number;
@@ -19,6 +22,8 @@ export function WeddingEffects({
   theme,
   effects,
   cozkuFeverUntil,
+  bonusRoundEndsAt,
+  lastRoundSummary,
   latestEvent,
   confettiBurstKey,
   fireworkBurstKey,
@@ -30,7 +35,9 @@ export function WeddingEffects({
   const carRef = useRef<THREE.Group>(null);
   const shieldRef = useRef<THREE.Mesh>(null);
   const hornWaveRef = useRef<THREE.Mesh>(null);
+  const takiGroupRef = useRef<THREE.Group>(null);
   const giftRainUntilRef = useRef(0);
+  const takiUntilRef = useRef(0);
   const giftRainColorRef = useRef(new THREE.Color('#fbbf24'));
   const lastGiftEventIdRef = useRef<string | null>(null);
 
@@ -39,12 +46,16 @@ export function WeddingEffects({
   const hasConvoy = effects.weddingConvoyUntil > now;
   const isSpeedBoost = effects.speedBoostUntil > now;
   const isCozkuFever = cozkuFeverUntil > now;
+  const isBonusRound = bonusRoundEndsAt > now;
 
   useEffect(() => {
     if (!latestEvent || latestEvent.id === lastGiftEventIdRef.current) return;
     if (latestEvent.type === 'gift' || latestEvent.giftAction) {
       lastGiftEventIdRef.current = latestEvent.id;
       giftRainUntilRef.current = Date.now() + 3800;
+      if ((latestEvent.diamonds ?? 0) >= 20) {
+        takiUntilRef.current = Date.now() + 3200;
+      }
       const colorMap: Record<string, string> = {
         rose: '#fb7185',
         finger_heart: '#f97316',
@@ -99,14 +110,14 @@ export function WeddingEffects({
     burstBoostRef.current = 1.0;
   }
 
-  // 3D Falling Gift Rain (Gold coins / roses / hearts)
-  const giftRainCount = quality === 'pc_pro' ? 42 : 20;
+  // 3D Falling Gift Rain (kept centered over podium so it never blocks outer camera)
+  const giftRainCount = quality === 'pc_pro' ? 38 : 18;
   const giftRainMeta = useMemo(() => {
     const dummy = new THREE.Object3D();
     return Array.from({ length: giftRainCount }, () => ({
-      x: (Math.random() - 0.5) * 11,
-      y: Math.random() * 8 + 3,
-      z: (Math.random() - 0.5) * 11,
+      x: (Math.random() - 0.5) * 5.2,
+      y: Math.random() * 7 + 2.5,
+      z: (Math.random() - 0.5) * 5.2,
       speed: 2.2 + Math.random() * 2.0,
       rot: Math.random() * Math.PI,
       dummy,
@@ -133,10 +144,13 @@ export function WeddingEffects({
       posAttr.needsUpdate = true;
     }
 
-    // 3D Gift Rain
+    // 3D Gift Rain (also active during Altın Yağmuru Bonus Round)
     if (giftRainRef.current) {
-      const showGiftRain = tNow < giftRainUntilRef.current || hasConvoy;
+      const showGiftRain = tNow < giftRainUntilRef.current || hasConvoy || isBonusRound;
       giftRainRef.current.visible = showGiftRain;
+      if (isBonusRound && tNow >= giftRainUntilRef.current) {
+        giftRainColorRef.current.set('#fbbf24');
+      }
       if (showGiftRain) {
         for (let i = 0; i < giftRainCount; i++) {
           const item = giftRainMeta[i];
@@ -218,6 +232,16 @@ export function WeddingEffects({
       }
     }
 
+    // Takı Merasimi 3D Golden Arc to Podium
+    if (takiGroupRef.current) {
+      const showTaki = tNow < takiUntilRef.current;
+      takiGroupRef.current.visible = showTaki;
+      if (showTaki) {
+        takiGroupRef.current.rotation.y = state.clock.elapsedTime * 2.2;
+        takiGroupRef.current.position.y = 1.4 + Math.sin(state.clock.elapsedTime * 5) * 0.35;
+      }
+    }
+
     // Shield pulse
     if (shieldRef.current) {
       shieldRef.current.visible = hasShield;
@@ -262,14 +286,14 @@ export function WeddingEffects({
 
       {/* 3D Falling Gift Rain */}
       <instancedMesh ref={giftRainRef} args={[undefined, undefined, giftRainCount]} visible={false}>
-        <octahedronGeometry args={[0.16, 0]} />
-        <meshStandardMaterial emissive="#fbbf24" emissiveIntensity={0.6} metalness={0.5} roughness={0.25} />
+        <octahedronGeometry args={[0.09, 0]} />
+        <meshStandardMaterial emissive="#fbbf24" emissiveIntensity={0.6} metalness={0.5} roughness={0.25} transparent opacity={0.85} />
       </instancedMesh>
 
       {/* Confetti rain */}
       <instancedMesh ref={confettiRef} args={[undefined, undefined, confettiCount]} visible={false}>
-        <planeGeometry args={[0.16, 0.1]} />
-        <meshBasicMaterial side={THREE.DoubleSide} />
+        <planeGeometry args={[0.11, 0.07]} />
+        <meshBasicMaterial side={THREE.DoubleSide} transparent opacity={0.85} />
       </instancedMesh>
 
       {/* Kapı Tut Shield Barrier */}
@@ -285,13 +309,26 @@ export function WeddingEffects({
         />
       </mesh>
 
-      {/* Fireworks Sky Glows during Galaxy / Round End */}
+      {/* Takı Merasimi Orbiting Gold Bracelets above Podium */}
+      <group ref={takiGroupRef} position={[0, 1.4, 0]} visible={false}>
+        {[0, 1, 2].map((idx) => {
+          const a = (idx / 3) * Math.PI * 2;
+          return (
+            <mesh key={idx} position={[Math.cos(a) * 1.4, 0, Math.sin(a) * 1.4]} rotation={[Math.PI / 2, 0, 0]}>
+              <torusGeometry args={[0.18, 0.045, 8, 18]} />
+              <meshStandardMaterial color="#fde047" emissive="#f59e0b" emissiveIntensity={1.6} metalness={0.8} roughness={0.2} />
+            </mesh>
+          );
+        })}
+      </group>
+
+      {/* Fireworks Sky Glows during Galaxy / Round End (tinted with winnerColor) */}
       {(hasConvoy || burstBoostRef.current > 0.1) && (
         <group position={[0, 7.2, -5]}>
           {[
-            [-3.5, 0.8, 0, '#f43f5e'],
+            [-3.5, 0.8, 0, lastRoundSummary?.winnerColor || '#f43f5e'],
             [0, 1.8, -1.5, '#fbbf24'],
-            [3.6, 0.9, 0.5, '#38bdf8'],
+            [3.6, 0.9, 0.5, lastRoundSummary?.winnerColor || '#38bdf8'],
           ].map(([x, y, z, col], i) => (
             <mesh key={i} position={[x as number, y as number, z as number]}>
               <icosahedronGeometry args={[0.65, 1]} />
@@ -303,6 +340,13 @@ export function WeddingEffects({
               />
             </mesh>
           ))}
+          {lastRoundSummary && burstBoostRef.current > 0.15 && (
+            <Html position={[0, 2.8, 0]} center distanceFactor={14} zIndexRange={[8, 0]}>
+              <div className="pointer-events-none whitespace-nowrap rounded-full border-2 border-amber-300 bg-slate-950/90 px-4 py-1 text-xs font-black text-amber-300 shadow-2xl">
+                🎆 {lastRoundSummary.winnerTitle} 🎆
+              </div>
+            </Html>
+          )}
         </group>
       )}
 

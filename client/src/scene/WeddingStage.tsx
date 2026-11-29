@@ -65,6 +65,8 @@ function HalayCrowd({
   });
   const desiredCamPosRef = useRef(new THREE.Vector3(0, 7.6, 13.4));
   const desiredTargetRef = useRef(new THREE.Vector3(0, 1.3, -1.0));
+  const smoothCamPosRef = useRef(new THREE.Vector3(0, 7.6, 13.4));
+  const smoothTargetRef = useRef(new THREE.Vector3(0, 1.3, -1.0));
 
   const now = Date.now();
   const isBoosted = gameState.effects.speedBoostUntil > now;
@@ -91,7 +93,7 @@ function HalayCrowd({
     if (latestEvent.giftAction === 'galaxy') {
       directorRef.current = {
         mode: 'galaxy_sweep',
-        expiresAt: t + 7000,
+        expiresAt: t + 5800,
         targetUsername: latestEvent.username,
         podiumAngleOffset: 0,
       };
@@ -101,9 +103,19 @@ function HalayCrowd({
     if (latestEvent.type === 'shield_break' || latestEvent.crowdReaction === 'shield' || latestEvent.crowdReaction === 'shatter') {
       directorRef.current = {
         mode: 'shield_focus',
-        expiresAt: t + 3800,
+        expiresAt: t + 3600,
         targetUsername: latestEvent.username,
         podiumAngleOffset: 0.35,
+      };
+      return;
+    }
+
+    if (latestEvent.isHalayJoin) {
+      directorRef.current = {
+        mode: 'join_focus',
+        expiresAt: t + 2900,
+        targetUsername: latestEvent.username,
+        podiumAngleOffset: 0,
       };
       return;
     }
@@ -124,7 +136,7 @@ function HalayCrowd({
       };
       directorRef.current = {
         mode: 'podium_focus',
-        expiresAt: t + 4200,
+        expiresAt: t + 3600,
         targetUsername: latestEvent.username,
         podiumAngleOffset: angleMap[latestEvent.giftAction] ?? 0,
       };
@@ -132,15 +144,9 @@ function HalayCrowd({
     }
 
     // Any other gift focuses on the gift sender's dancer
-    if (
-      (directorRef.current.mode === 'galaxy_sweep' || directorRef.current.mode === 'podium_focus') &&
-      t < directorRef.current.expiresAt
-    ) {
-      return;
-    }
     directorRef.current = {
       mode: 'join_focus',
-      expiresAt: t + 3500,
+      expiresAt: t + 2900,
       targetUsername: latestEvent.username,
       podiumAngleOffset: 0,
     };
@@ -327,20 +333,21 @@ function HalayCrowd({
         const wx = lx * cosR + lz * sinR;
         const wz = -lx * sinR + lz * cosR;
         const dancerAngle = Math.atan2(wx, wz);
-        const camRadius = 11.4;
+        // Elevated outer-ring 3/4 view: no podium or ring dancers can ever block the lens
+        const camRadius = ringPlacements.length > 26 ? 9.4 : 8.4;
         desiredPos.set(
-          Math.sin(dancerAngle + 0.25) * camRadius,
-          5.6,
-          Math.cos(dancerAngle + 0.25) * camRadius
+          Math.sin(dancerAngle + 0.26) * camRadius,
+          3.75,
+          Math.cos(dancerAngle + 0.26) * camRadius
         );
-        desiredTarget.set(wx * 0.48, 1.35, wz * 0.48);
+        desiredTarget.set(wx * 0.85, 1.35, wz * 0.85);
       } else if (podiumItem) {
         desiredPos.set(
-          podiumItem.pos[0] * 1.5,
-          4.6,
-          8.8
+          podiumItem.pos[0] * 1.3 + 1.6,
+          4.1,
+          podiumItem.pos[2] + 6.8
         );
-        desiredTarget.set(podiumItem.pos[0] * 0.5, 1.5, podiumItem.pos[2] * 0.5);
+        desiredTarget.set(podiumItem.pos[0], 1.55, podiumItem.pos[2]);
       } else {
         const orbitAngle = elapsed * 0.2;
         desiredPos.set(Math.sin(orbitAngle) * 12.6, 6.8, Math.cos(orbitAngle) * 12.6);
@@ -360,10 +367,27 @@ function HalayCrowd({
       desiredTarget.set(0, 1.35, -0.65);
     }
 
-    desiredPos.y = Math.max(2.4, desiredPos.y);
-    const damp = 1 - Math.exp(-delta * 2.5);
-    state.camera.position.lerp(desiredPos, damp);
-    controlsRef.current.target.lerp(desiredTarget, damp);
+    desiredPos.y = Math.max(activeMode === 'join_focus' ? 3.2 : 2.6, desiredPos.y);
+
+    // Two-stage ease-in / ease-out smoothing so camera never snaps on mode/target changes
+    const stage1 = 1 - Math.exp(-delta * 2.1);
+    const stage2 = 1 - Math.exp(-delta * 2.4);
+    smoothCamPosRef.current.lerp(desiredPos, stage1);
+    smoothTargetRef.current.lerp(desiredTarget, stage1);
+
+    state.camera.position.lerp(smoothCamPosRef.current, stage2);
+    controlsRef.current.target.lerp(smoothTargetRef.current, stage2);
+
+    // Smooth Dolly Zoom FOV transition
+    const perspCam = state.camera as THREE.PerspectiveCamera;
+    if (typeof perspCam.fov === 'number') {
+      const targetFov = activeMode === 'join_focus' ? 43 : 46;
+      if (Math.abs(perspCam.fov - targetFov) > 0.05) {
+        perspCam.fov = THREE.MathUtils.lerp(perspCam.fov, targetFov, 1 - Math.exp(-delta * 1.6));
+        perspCam.updateProjectionMatrix();
+      }
+    }
+
     controlsRef.current.update();
   });
 
@@ -381,6 +405,8 @@ function HalayCrowd({
         theme={gameState.theme}
         effects={gameState.effects}
         cozkuFeverUntil={gameState.cozkuFeverUntil}
+        bonusRoundEndsAt={gameState.bonusRoundEndsAt}
+        lastRoundSummary={gameState.lastRoundSummary}
         latestEvent={latestEvent}
         confettiBurstKey={confettiBurstKey}
         fireworkBurstKey={fireworkBurstKey}
@@ -430,10 +456,10 @@ function HalayCrowd({
       <OrbitControls
         ref={controlsRef}
         enablePan={false}
-        minDistance={6}
+        minDistance={2.2}
         maxDistance={22}
-        minPolarAngle={0.38}
-        maxPolarAngle={Math.PI / 2.2}
+        minPolarAngle={0.25}
+        maxPolarAngle={Math.PI / 1.95}
         target={[0, 1.3, -1.0]}
         onStart={() => {
           manualOverrideUntilRef.current = Date.now() + 8000;

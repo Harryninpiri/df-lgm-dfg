@@ -79,7 +79,7 @@ io.on('connection', (socket) => {
   if (socket.handshake.auth.view === 'broadcast') return;
 
   socket.use(([event, payload], next) => {
-    if (['disconnect:tiktok', 'demo:stop', 'game:next_round', 'streamer:confetti', 'streamer:start_duel'].includes(event)) {
+    if (['disconnect:tiktok', 'demo:stop', 'game:next_round', 'streamer:confetti', 'streamer:clear_stage', 'streamer:clear_queue', 'streamer:trigger_bonus', 'streamer:start_duel'].includes(event)) {
       next();
       return;
     }
@@ -177,6 +177,18 @@ io.on('connection', (socket) => {
 
   socket.on('streamer:confetti', () => {
     engine.triggerStreamerConfetti();
+  });
+
+  socket.on('streamer:clear_stage', () => {
+    engine.clearStage();
+  });
+
+  socket.on('streamer:clear_queue', () => {
+    engine.clearQueue();
+  });
+
+  socket.on('streamer:trigger_bonus', () => {
+    engine.triggerBonusRound();
   });
 
   socket.on('streamer:greet', ({ username, text }) => {

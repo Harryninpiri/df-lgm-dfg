@@ -4,9 +4,11 @@ import type {
   ActiveEffectState,
   CityScore,
   ConnectionStatus,
+  FortuneWheelResult,
   GameMode,
   GameStateSnapshot,
   GiftActionType,
+  PlayerGender,
   PlayerState,
   PersistentStats,
   RoleAssignments,
@@ -15,6 +17,7 @@ import type {
   SessionStats,
   SpecialRole,
   TeamSide,
+  TurkeyRegion,
   VisualEvent,
 } from '../../shared/types.js';
 import { getPresetGiftMeta, mapTikTokGift } from './giftMapper.js';
@@ -62,11 +65,28 @@ export interface IncomingGiftPayload {
   repeatEnd: boolean;
   groupId?: string;
   simulated?: boolean;
+  skipQueue?: boolean;
 }
 
 interface PendingStreak {
   payload: IncomingGiftPayload;
   timeout: ReturnType<typeof setTimeout>;
+}
+
+const FEMALE_NAME_HINTS = [
+  'ebru', 'zeynep', 'elif', 'selin', 'merve', 'ayse', 'ayşe', 'fatma', 'esra',
+  'buse', 'gamze', 'ecrin', 'deniz', 'seda', 'melis', 'defne', 'irem', 'naz',
+  'gizem', 'ceren', 'asli', 'aslı', 'hazal', 'dilara', 'tugce', 'tuğçe',
+  'busra', 'büşra', 'melek', 'ayla', 'ece', 'simge', 'burcu', 'kubra', 'kübra',
+  'hatice', 'pinar', 'pınar', 'ozge', 'özge', 'aleyna', 'pelinsu',
+];
+
+function inferGender(username: string): PlayerGender {
+  const lower = username.toLowerCase();
+  if (FEMALE_NAME_HINTS.some((hint) => lower.includes(hint))) {
+    return 'female';
+  }
+  return 'male';
 }
 
 export class GameEngine {
@@ -84,10 +104,17 @@ export class GameEngine {
   private agaPlayerId: string | null = null;
   private cozkuMeter = 0;
   private cozkuFeverUntil = 0;
+  private doublePointsUntil = 0;
+  private bonusRoundEndsAt = 0;
+  private fortuneWheel: FortuneWheelResult | null = null;
   private duel: ActiveDuel | null = null;
   private bannedUsernames = new Set<string>();
   private uniqueViewerIds = new Set<string>();
   private giftOverrides: Partial<Record<GiftActionType, string[]>> = {};
+  private pendingPrefs = new Map<
+    string,
+    { team?: TeamSide; plate?: string; cityName?: string; region?: TurkeyRegion }
+  >();
   private sessionStats: SessionStats = {
     totalDiamonds: 0,
     uniqueViewers: 0,
@@ -121,6 +148,9 @@ export class GameEngine {
 
   private activeStreaks = new Map<string, PendingStreak>();
   private completedStreaks = new Map<string, ReturnType<typeof setTimeout>>();
+  private giftQueue: IncomingGiftPayload[] = [];
+  private giftQueueTimer: ReturnType<typeof setTimeout> | null = null;
+  private nextQueueReadyAt = 0;
   private eventSeq = 0;
 
   constructor(
@@ -337,6 +367,21 @@ export class GameEngine {
       changed = true;
     }
 
+    if (this.doublePointsUntil > 0 && now >= this.doublePointsUntil) {
+      this.doublePointsUntil = 0;
+      changed = true;
+    }
+
+    if (this.bonusRoundEndsAt > 0 && now >= this.bonusRoundEndsAt) {
+      this.bonusRoundEndsAt = 0;
+      changed = true;
+    }
+
+    if (this.fortuneWheel && now - this.fortuneWheel.createdAt >= 6500) {
+      this.fortuneWheel = null;
+      changed = true;
+    }
+
     if (this.duel && !this.duel.winnerLabel && now >= this.duel.endsAt) {
       const winner =
         this.duel.sideA.score > this.duel.sideB.score
@@ -387,6 +432,19 @@ export class GameEngine {
       }
     }
 
+    // Remove dancers whose gift stay duration has expired
+    let removedAny = false;
+    for (const [id, player] of this.players.entries()) {
+      if (player.expiresAt && now >= player.expiresAt) {
+        this.players.delete(id);
+        removedAny = true;
+        changed = true;
+      }
+    }
+    if (removedAny) {
+      this.recalculateRoles();
+    }
+
     if (now >= this.roundEndsAt) {
       this.finishRound();
       return;
@@ -403,6 +461,7 @@ export class GameEngine {
 
     let winnerTitle = 'Halay Berabere!';
     let winnerSubtitle = 'Yeni tur başlıyor, herkes piste!';
+    let winnerColor = '#fbbf24';
 
     if (this.mode === 'memleket') {
       const [topCity, secondCity] = this.getCityScores();
@@ -412,6 +471,7 @@ export class GameEngine {
       } else if (topCity && topCity.diamonds > 0) {
         winnerTitle = `${topCity.plate} ${topCity.name} Şampiyon!`;
         winnerSubtitle = `${topCity.diamonds.toLocaleString('tr-TR')} elmas ile turun kazanan memleketi!`;
+        winnerColor = topCity.color;
       } else {
         winnerTitle = 'Memleket Turu Tamamlandı!';
         winnerSubtitle = 'Yeni turda plakanı yaz, şehrini zirveye taşı!';
@@ -420,9 +480,11 @@ export class GameEngine {
       if (this.teamScores.kiz > this.teamScores.oglan) {
         winnerTitle = 'Kız Evi Kazandı!';
         winnerSubtitle = `${this.teamScores.kiz} - ${this.teamScores.oglan} elmas ile zafer Kız Evi'nin!`;
+        winnerColor = '#f472b6';
       } else if (this.teamScores.oglan > this.teamScores.kiz) {
         winnerTitle = 'Oğlan Evi Kazandı!';
         winnerSubtitle = `${this.teamScores.oglan} - ${this.teamScores.kiz} elmas ile zafer Oğlan Evi'nin!`;
+        winnerColor = '#38bdf8';
       } else {
         winnerTitle = 'Kız Evi ve Oğlan Evi Berabere!';
         winnerSubtitle = 'Düğün coşkusu yeni turla devam ediyor!';
@@ -440,6 +502,7 @@ export class GameEngine {
       mode: this.mode,
       winnerTitle,
       winnerSubtitle,
+      winnerColor,
       topPlayers: sortedPlayers.slice(0, 3).map((p) => ({
         username: p.username,
         diamonds: p.diamonds,
@@ -470,6 +533,9 @@ export class GameEngine {
     // Reset round-specific scores & 6 dynamic roles for the new round
     this.roundNumber += 1;
     this.roundEndsAt = now + this.roundDurationSec * 1000;
+    if (this.roundNumber % 3 === 0) {
+      this.bonusRoundEndsAt = now + 30_000;
+    }
     this.teamScores = { kiz: 0, oglan: 0 };
     this.cityDiamonds.clear();
     this.agaPlayerId = null;
@@ -501,12 +567,70 @@ export class GameEngine {
     this.emitState();
   }
 
+  public clearQueue(): void {
+    if (this.giftQueueTimer) {
+      clearTimeout(this.giftQueueTimer);
+      this.giftQueueTimer = null;
+    }
+    this.giftQueue = [];
+    this.emitState();
+  }
+
+  public triggerBonusRound(): void {
+    const now = Date.now();
+    this.bonusRoundEndsAt = now + 30_000;
+    this.emitVisualEvent({
+      id: this.nextEventId(),
+      type: 'announcement',
+      username: 'Yayıncı',
+      nickname: 'Bonus Turu',
+      soundCue: 'galaxy',
+      crowdReaction: 'celebrate',
+      ttsText: 'Altın yağmuru bonus turu başladı! Otuz saniye boyunca tüm hediyeler iki kat puan!',
+      banner: {
+        id: this.nextEventId(),
+        title: '⚡ ALTIN YAĞMURU BONUS TURU!',
+        subtitle: '30 saniye boyunca tüm hediyeler 2x Puan!',
+        variant: 'galaxy',
+        createdAt: now,
+      },
+      timestamp: now,
+    });
+    this.emitState();
+  }
+
+  public clearStage(): void {
+    this.resetSession();
+    const now = Date.now();
+    this.emitVisualEvent({
+      id: this.nextEventId(),
+      type: 'announcement',
+      username: 'Yayıncı',
+      nickname: 'Yayıncı',
+      banner: {
+        id: this.nextEventId(),
+        title: 'SAHNE TEMİZLENDİ',
+        subtitle: 'Yeni halay için pist hazır!',
+        variant: 'welcome',
+        createdAt: now,
+      },
+      timestamp: now,
+    });
+  }
+
   public resetSession(): void {
     for (const streak of this.activeStreaks.values()) clearTimeout(streak.timeout);
     this.activeStreaks.clear();
     for (const timer of this.completedStreaks.values()) clearTimeout(timer);
     this.completedStreaks.clear();
+    if (this.giftQueueTimer) {
+      clearTimeout(this.giftQueueTimer);
+      this.giftQueueTimer = null;
+    }
+    this.giftQueue = [];
+    this.nextQueueReadyAt = 0;
     this.players.clear();
+    this.pendingPrefs.clear();
     this.uniqueViewerIds.clear();
     this.cityDiamonds.clear();
     this.teamScores = { kiz: 0, oglan: 0 };
@@ -518,6 +642,9 @@ export class GameEngine {
     this.duel = null;
     this.cozkuMeter = 0;
     this.cozkuFeverUntil = 0;
+    this.doublePointsUntil = 0;
+    this.bonusRoundEndsAt = 0;
+    this.fortuneWheel = null;
     this.effects = { speedBoostUntil: 0, mendilUntil: 0, mendilHolderId: null, shieldUntil: 0, weddingConvoyUntil: 0 };
     this.roles = { halaybasi: null, sagdic: null, gelin: null, damat: null, davulcu: null, zurnaci: null };
     this.agaPlayerId = null;
@@ -563,6 +690,15 @@ export class GameEngine {
     const hash = [...key].reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
     const defaultPlates = ['34', '06', '35', '27', '38', '61', '16', '01', '46', '52', '26'];
     const fallbackPlate = defaultPlates[hash % defaultPlates.length];
+    const pref = this.pendingPrefs.get(key) ?? this.pendingPrefs.get(cleanUsername.toLowerCase());
+    if (pref) {
+      this.pendingPrefs.delete(key);
+      this.pendingPrefs.delete(cleanUsername.toLowerCase());
+    }
+
+    const initialPlate = pref?.plate ?? (this.mode === 'memleket' ? fallbackPlate : undefined);
+    const initialCity = pref?.cityName ?? (initialPlate ? PROVINCE_MAP[initialPlate]?.name : undefined);
+    const initialTeam = pref?.team ?? (this.mode === 'kiz_oglan' ? (hash % 2 === 0 ? 'kiz' : 'oglan') : undefined);
 
     const player: PlayerState = {
       id: key,
@@ -572,10 +708,10 @@ export class GameEngine {
       avatarUrl,
       avatarColor: AVATAR_COLORS[hash % AVATAR_COLORS.length],
       outfitColor: OUTFIT_COLORS[(hash >> 1) % OUTFIT_COLORS.length],
-      team: this.mode === 'kiz_oglan' ? (hash % 2 === 0 ? 'kiz' : 'oglan') : undefined,
-      plate: this.mode === 'memleket' ? fallbackPlate : undefined,
-      cityName: this.mode === 'memleket' ? PROVINCE_MAP[fallbackPlate]?.name : undefined,
-      region: getRegionByPlate(this.mode === 'memleket' ? fallbackPlate : undefined),
+      team: initialTeam,
+      plate: initialPlate,
+      cityName: initialCity,
+      region: pref?.region ?? getRegionByPlate(initialPlate),
       diamonds: 0,
       roseCount: 0,
       fingerHeartCount: 0,
@@ -583,6 +719,7 @@ export class GameEngine {
       donutCount: 0,
       joinedAt: now,
       lastActiveAt: now,
+      gender: inferGender(cleanUsername),
       roles: [],
     };
 
@@ -592,53 +729,84 @@ export class GameEngine {
     return { player, isNew: true };
   }
 
-  public handleMemberJoin(userId: string, username: string, nickname: string, level = 1, avatarUrl?: string): void {
+  public handleMemberJoin(userId: string, username: string, _nickname: string, _level = 1, _avatarUrl?: string): void {
     if (this.isBanned(username)) return;
-    const { player, isNew } = this.ensurePlayer(userId, username, nickname, level, avatarUrl);
-    const now = Date.now();
-    this.emitVisualEvent({
-      id: this.nextEventId(),
-      type: 'member',
-      username: player.username,
-      nickname: player.nickname,
-      soundCue: isNew ? 'join' : undefined,
-      banner: isNew
-        ? {
-            id: this.nextEventId(),
-            title: `Hoş geldin @${player.username}!`,
-            subtitle: 'Düğün meydanına katıldı',
-            variant: 'welcome',
-            createdAt: now,
-          }
-        : undefined,
-      timestamp: now,
-    });
-    this.emitState();
+    const key = userId || username.replace(/^@/, '').toLowerCase();
+    this.uniqueViewerIds.add(key);
+    this.sessionStats.uniqueViewers = this.uniqueViewerIds.size;
   }
 
   public handleChat(userId: string, username: string, nickname: string, comment: string, level = 1, avatarUrl?: string): void {
     if (this.isBanned(username)) return;
-    const { player, isNew } = this.ensurePlayer(userId, username, nickname, level, avatarUrl);
+    const cleanUsername = (username || nickname || userId).replace(/^@/, '');
+    const key = userId || cleanUsername.toLowerCase();
+    this.uniqueViewerIds.add(key);
+    this.sessionStats.uniqueViewers = this.uniqueViewerIds.size;
+    this.sessionStats.totalChats += 1;
+
     const now = Date.now();
     const { text: sanitized } = sanitizeComment(comment || '');
     const trimmed = sanitized.trim();
     const lower = trimmed.toLowerCase();
+    const parsedProvince = parsePlateFromText(trimmed);
+    const parsedTeam: TeamSide | undefined = /\b(kız|kiz|kız evi|gelin tarafı)\b/i.test(lower)
+      ? 'kiz'
+      : /\b(oğlan|oglan|oğlan evi|damat tarafı)\b/i.test(lower)
+        ? 'oglan'
+        : undefined;
 
-    this.sessionStats.totalChats += 1;
+    const player = this.players.get(key) ?? [...this.players.values()].find(
+      (p) => p.username.toLowerCase() === cleanUsername.toLowerCase()
+    );
+
+    if (!player) {
+      if (parsedProvince || parsedTeam) {
+        const prev = this.pendingPrefs.get(key) ?? {};
+        this.pendingPrefs.set(key, {
+          team: parsedTeam ?? prev.team,
+          plate: parsedProvince?.plate ?? prev.plate,
+          cityName: parsedProvince?.name ?? prev.cityName,
+          region: parsedProvince ? getRegionByPlate(parsedProvince.plate) : prev.region,
+        });
+      }
+      return;
+    }
+
+    player.lastActiveAt = now;
+    if (level > player.level) player.level = level;
+    if (avatarUrl && !player.avatarUrl) player.avatarUrl = avatarUrl;
     player.lastComment = trimmed.slice(0, 64);
     player.lastCommentAt = now;
 
-    // Parse team keywords: kız / oglan
-    if (/\b(kız|kiz|kız evi|kiz evi|gelin tarafı)\b/i.test(lower)) {
-      player.team = 'kiz';
-    } else if (/\b(oğlan|oglan|oğlan evi|oglan evi|damat tarafı)\b/i.test(lower)) {
-      player.team = 'oglan';
+    if (parsedTeam) {
+      player.team = parsedTeam;
+      player.gender = parsedTeam === 'kiz' ? 'female' : 'male';
     } else if (!player.team && this.mode === 'kiz_oglan') {
       player.team = Math.random() < 0.5 ? 'kiz' : 'oglan';
     }
 
-    // Parse plate code: !34, !06, etc.
-    const parsedProvince = parsePlateFromText(trimmed);
+    if (/\b(kadın|kadin|bayan|gelin)\b/i.test(lower)) {
+      player.gender = 'female';
+    } else if (/\b(erkek|bay|damat|efe)\b/i.test(lower)) {
+      player.gender = 'male';
+    }
+
+    // Couple / Partner Dance pairing when mentioning @username in chat
+    const mentionMatch = trimmed.match(/@([a-zA-Z0-9_.]{2,32})/);
+    if (mentionMatch) {
+      const partnerName = mentionMatch[1].toLowerCase();
+      const partner = [...this.players.values()].find(
+        (p) => p.id !== player.id && p.username.toLowerCase() === partnerName
+      );
+      if (partner) {
+        const pairUntil = now + 120_000;
+        player.partnerUsername = partner.username;
+        player.partnerUntil = pairUntil;
+        partner.partnerUsername = player.username;
+        partner.partnerUntil = pairUntil;
+      }
+    }
+
     if (parsedProvince) {
       player.plate = parsedProvince.plate;
       player.cityName = parsedProvince.name;
@@ -651,27 +819,19 @@ export class GameEngine {
       username: player.username,
       nickname: player.nickname,
       message: player.lastComment,
-      soundCue: isNew ? 'join' : undefined,
-      banner: isNew
-        ? {
-            id: this.nextEventId(),
-            title: `Hoş geldin @${player.username}!`,
-            subtitle: parsedProvince
-              ? `${parsedProvince.plate} ${parsedProvince.name} halayına katıldı!`
-              : 'Halaya katıldı!',
-            variant: 'welcome',
-            createdAt: now,
-          }
-        : undefined,
       timestamp: now,
     });
 
     this.emitState();
   }
 
-  public handleLike(userId: string, username: string, nickname: string, likeCount = 1, avatarUrl?: string): void {
+  public handleLike(userId: string, username: string, _nickname: string, likeCount = 1, _avatarUrl?: string): void {
     if (this.isBanned(username)) return;
-    const { player } = this.ensurePlayer(userId, username, nickname, 1, avatarUrl);
+    const cleanUsername = (username || userId).replace(/^@/, '');
+    const key = userId || cleanUsername.toLowerCase();
+    this.uniqueViewerIds.add(key);
+    this.sessionStats.uniqueViewers = this.uniqueViewerIds.size;
+
     const now = Date.now();
     likeCount = Number.isFinite(likeCount) ? Math.max(1, Math.floor(likeCount)) : 1;
     this.sessionStats.totalLikes += likeCount;
@@ -691,8 +851,8 @@ export class GameEngine {
     this.emitVisualEvent({
       id: this.nextEventId(),
       type: 'like',
-      username: player.username,
-      nickname: player.nickname,
+      username: cleanUsername,
+      nickname: cleanUsername,
       repeatCount: likeCount,
       cozkuTriggered,
       crowdReaction: cozkuTriggered ? 'boost' : undefined,
@@ -712,9 +872,15 @@ export class GameEngine {
     this.emitState();
   }
 
-  public handleSocial(type: 'follow' | 'share', userId: string, username: string, nickname: string, avatarUrl?: string): void {
+  public handleSocial(type: 'follow' | 'share', userId: string, username: string, _nickname: string, _avatarUrl?: string): void {
     if (this.isBanned(username)) return;
-    const { player } = this.ensurePlayer(userId, username, nickname, 1, avatarUrl);
+    const cleanUsername = (username || userId).replace(/^@/, '');
+    const key = userId || cleanUsername.toLowerCase();
+    const player = this.players.get(key) ?? [...this.players.values()].find(
+      (p) => p.username.toLowerCase() === cleanUsername.toLowerCase()
+    );
+    if (!player) return;
+
     const now = Date.now();
     player.auraUntil = now + 15_000;
     this.emitVisualEvent({
@@ -739,9 +905,9 @@ export class GameEngine {
     if (this.isBanned(payload.username)) return;
     const streakKey = `${payload.userId}:${payload.giftId}:${payload.groupId || 'default'}`;
 
-    // Non-streak gifts (giftType !== 1) process immediately
+    // Non-streak gifts (giftType !== 1) process via unified sequential queue
     if (payload.giftType !== 1) {
-      this.commitGift(payload);
+      this.enqueueOrCommitGift(payload);
       return;
     }
 
@@ -763,7 +929,7 @@ export class GameEngine {
       if (payload.groupId) {
         this.rememberCompletedStreak(streakKey);
       }
-      this.commitGift(payload);
+      this.enqueueOrCommitGift(payload);
       return;
     }
 
@@ -807,7 +973,7 @@ export class GameEngine {
 
   public triggerTestGift(action: GiftActionType, username = 'TestIzleyici', repeatCount = 1): void {
     const meta = getPresetGiftMeta(action);
-    this.commitGift({
+    this.enqueueOrCommitGift({
       userId: `test_${username.toLowerCase()}`,
       username,
       nickname: username,
@@ -822,19 +988,81 @@ export class GameEngine {
     });
   }
 
-  private commitGift(payload: IncomingGiftPayload): void {
+  private getStayDurationMs(totalDiamonds: number): number {
+    if (totalDiamonds >= 1000) return 15 * 60_000;
+    if (totalDiamonds >= 199) return 8 * 60_000;
+    if (totalDiamonds >= 99) return 6 * 60_000;
+    if (totalDiamonds >= 30) return 4 * 60_000;
+    if (totalDiamonds >= 20) return 3 * 60_000;
+    if (totalDiamonds >= 5) return 2 * 60_000;
+    return 60_000;
+  }
+
+  private enqueueOrCommitGift(payload: IncomingGiftPayload): void {
+    if (payload.skipQueue) {
+      this.commitGift(payload);
+      return;
+    }
+    this.giftQueue.push(payload);
+    if (!this.giftQueueTimer) {
+      this.processNextQueuedGift();
+    } else {
+      this.emitState();
+    }
+  }
+
+  private scheduleGiftQueue(delayMs: number): void {
+    if (this.giftQueueTimer || this.giftQueue.length === 0) return;
+    this.giftQueueTimer = setTimeout(() => {
+      this.giftQueueTimer = null;
+      this.processNextQueuedGift();
+    }, Math.max(100, delayMs));
+  }
+
+  private processNextQueuedGift(): void {
     const now = Date.now();
-    const { player } = this.ensurePlayer(payload.userId, payload.username, payload.nickname, payload.level, payload.avatarUrl);
+    if (now < this.nextQueueReadyAt) {
+      this.scheduleGiftQueue(this.nextQueueReadyAt - now);
+      this.emitState();
+      return;
+    }
+
+    while (this.giftQueue.length > 0) {
+      const next = this.giftQueue.shift()!;
+      if (this.isBanned(next.username)) continue;
+      const spotlightMs = this.commitGift(next);
+      this.nextQueueReadyAt = Date.now() + spotlightMs;
+      if (this.giftQueue.length > 0) {
+        this.scheduleGiftQueue(spotlightMs);
+      }
+      return;
+    }
+
+    this.emitState();
+  }
+
+  private commitGift(payload: IncomingGiftPayload): number {
+    const now = Date.now();
+    const { player, isNew } = this.ensurePlayer(payload.userId, payload.username, payload.nickname, payload.level, payload.avatarUrl);
     player.activeStreak = undefined;
     const mapped = mapTikTokGift(payload.giftName, payload.diamondCount, this.giftOverrides);
     const unitDiamonds = Number.isFinite(payload.diamondCount) && payload.diamondCount > 0
       ? payload.diamondCount : mapped.defaultDiamonds;
     const repeat = Number.isFinite(payload.repeatCount) ? Math.max(1, Math.floor(payload.repeatCount)) : 1;
-    const totalDiamonds = unitDiamonds * repeat;
+    const multiplier = now < this.doublePointsUntil || now < this.bonusRoundEndsAt ? 2 : 1;
+    const totalDiamonds = unitDiamonds * repeat * multiplier;
 
     player.diamonds += totalDiamonds;
+    const baseExpiry = Math.max(player.expiresAt ?? 0, now);
+    const stayDuration = this.getStayDurationMs(unitDiamonds * repeat);
+    player.expiresAt = Math.min(now + 15 * 60_000, baseExpiry + stayDuration);
+    player.stayDurationMs = Math.max(stayDuration, player.expiresAt - now);
     this.sessionStats.totalDiamonds += totalDiamonds;
     this.sessionStats.totalGifts += 1;
+
+    if (unitDiamonds * repeat >= 500) {
+      this.spinFortuneWheel(player);
+    }
 
     // Assign default team/city if missing so gift points land cleanly in active mode
     if (this.mode === 'kiz_oglan' && !player.team) {
@@ -916,13 +1144,17 @@ export class GameEngine {
     switch (mapped.action) {
       case 'rose': {
         player.roseCount += repeat;
-        soundCue = 'zurna';
         const currentZurnaci = this.roles.zurnaci ? this.players.get(this.roles.zurnaci) : null;
-        if (!currentZurnaci || player.roseCount >= currentZurnaci.roseCount) {
+        if (player.roseCount >= 2 && (!currentZurnaci || player.roseCount >= currentZurnaci.roseCount)) {
           roleOverride.zurnaci = player.id;
+          soundCue = 'zurna';
           bannerTitle = `YENİ ZURNACI - @${player.username}!`;
-          bannerSubtitle = 'Kürsüde zurna çalıyor!';
+          bannerSubtitle = '2+ Gül ile kürsüde zurna çalıyor!';
           bannerVariant = 'role';
+        } else {
+          soundCue = isNew ? 'join' : 'zurna';
+          bannerTitle = isNew ? `HALAYA KATILDI - @${player.username}!` : `GÜL DESTEĞİ - @${player.username}`;
+          bannerSubtitle = isNew ? '🌹 Gül ile halay halkasına girdi!' : `+${totalDiamonds} Elmas (Zurnacı için ${Math.max(0, 2 - player.roseCount)} Gül daha)`;
         }
         break;
       }
@@ -1070,6 +1302,10 @@ export class GameEngine {
 
     this.recalculateRoles(roleOverride);
 
+    if (isNew && !ttsText) {
+      ttsText = `${player.username} halaya katıldı!`;
+    }
+
     this.emitVisualEvent({
       id: this.nextEventId(),
       type: 'gift',
@@ -1080,6 +1316,7 @@ export class GameEngine {
       diamonds: totalDiamonds,
       repeatCount: repeat,
       isStreakProgress: false,
+      isHalayJoin: isNew,
       crowdReaction,
       soundCue,
       ttsText,
@@ -1094,6 +1331,19 @@ export class GameEngine {
     });
 
     this.emitState();
+    if (mapped.action === 'galaxy') return 6000;
+    if (
+      mapped.action === 'perfume' ||
+      mapped.action === 'donut' ||
+      mapped.action === 'cap_mustache' ||
+      mapped.action === 'hand_hearts' ||
+      mapped.action === 'sunglasses' ||
+      mapped.action === 'finger_heart' ||
+      (mapped.action === 'rose' && Boolean(roleOverride.zurnaci))
+    ) {
+      return 3800;
+    }
+    return 3000;
   }
 
   public triggerStreamerConfetti(): void {
@@ -1174,7 +1424,7 @@ export class GameEngine {
     const topRose = [...list].sort((a, b) => b.roseCount - a.roseCount)[0];
     const zurnaci =
       override.zurnaci ??
-      (topRose && topRose.roseCount > 0 ? topRose.id : this.roles.zurnaci && this.players.has(this.roles.zurnaci) ? this.roles.zurnaci : null);
+      (topRose && topRose.roseCount >= 2 ? topRose.id : this.roles.zurnaci && this.players.has(this.roles.zurnaci) ? this.roles.zurnaci : null);
 
     this.roles = {
       halaybasi,
@@ -1227,6 +1477,56 @@ export class GameEngine {
     return scores.sort((a, b) => b.diamonds - a.diamonds || b.memberCount - a.memberCount);
   }
 
+  private spinFortuneWheel(player: PlayerState): void {
+    const now = Date.now();
+    const options: Array<{
+      rewardKey: FortuneWheelResult['rewardKey'];
+      rewardLabel: string;
+      apply: () => void;
+    }> = [
+      {
+        rewardKey: 'double_points',
+        rewardLabel: '2x Puan (30 sn)',
+        apply: () => {
+          this.doublePointsUntil = now + 30_000;
+        },
+      },
+      {
+        rewardKey: 'super_speed',
+        rewardLabel: '15 sn Süper Halay Hızı',
+        apply: () => {
+          this.effects.speedBoostUntil = Math.max(this.effects.speedBoostUntil, now + 15_000);
+        },
+      },
+      {
+        rewardKey: 'instant_shield',
+        rewardLabel: '20 sn Altın Kalkan',
+        apply: () => {
+          this.effects.shieldOwnerSide = player.team ?? 'halaybasi';
+          this.effects.shieldOwnerName = player.username;
+          this.effects.shieldUntil = Math.max(this.effects.shieldUntil, now + 20_000);
+        },
+      },
+      {
+        rewardKey: 'bonus_diamonds',
+        rewardLabel: '+50 Bonus Elmas',
+        apply: () => {
+          player.diamonds += 50;
+          this.sessionStats.totalDiamonds += 50;
+        },
+      },
+    ];
+    const picked = options[Math.floor(Math.random() * options.length)];
+    picked.apply();
+    this.fortuneWheel = {
+      id: `wheel_${now}`,
+      sponsorName: player.username,
+      rewardLabel: picked.rewardLabel,
+      rewardKey: picked.rewardKey,
+      createdAt: now,
+    };
+  }
+
   public getSnapshot(): GameStateSnapshot {
     return {
       mode: this.mode,
@@ -1244,9 +1544,18 @@ export class GameEngine {
       effects: { ...this.effects },
       cozkuMeter: this.cozkuMeter,
       cozkuFeverUntil: this.cozkuFeverUntil,
+      doublePointsUntil: this.doublePointsUntil,
+      bonusRoundEndsAt: this.bonusRoundEndsAt,
+      fortuneWheel: this.fortuneWheel ? { ...this.fortuneWheel } : null,
       duel: this.duel ? { ...this.duel, sideA: { ...this.duel.sideA }, sideB: { ...this.duel.sideB } } : null,
       sessionStats: { ...this.sessionStats },
       persistentStats: this.persistence.getStats(),
+      joinQueueCount: this.giftQueue.length,
+      queuedEvents: this.giftQueue.slice(0, 12).map((item) => ({
+        username: item.username,
+        giftName: item.giftName,
+        diamonds: Math.max(1, item.diamondCount) * Math.max(1, item.repeatCount),
+      })),
       bannedUsernames: [...this.bannedUsernames],
       giftOverrides: { ...this.giftOverrides },
       connection: { ...this.connection },

@@ -11,6 +11,10 @@ export type TurkeyRegion =
   | 'akdeniz'
   | 'marmara';
 
+export type MusicTrack = 'halay' | 'ankara' | 'horon' | 'delilo';
+
+export type PlayerGender = 'female' | 'male';
+
 export type DemoIntensity = 'low' | 'medium' | 'chaos';
 
 export type GraphicsQuality = 'mobile' | 'pc_pro';
@@ -57,6 +61,11 @@ export interface PlayerState {
   lastCommentAt?: number;
   joinedAt: number;
   lastActiveAt: number;
+  expiresAt?: number;
+  stayDurationMs?: number;
+  gender?: PlayerGender;
+  partnerUsername?: string;
+  partnerUntil?: number;
   auraUntil?: number;
   activeStreak?: {
     giftName: string;
@@ -131,11 +140,26 @@ export interface RoleAssignments {
   zurnaci: string | null;
 }
 
+export interface QueuedGiftItem {
+  username: string;
+  giftName: string;
+  diamonds: number;
+}
+
+export interface FortuneWheelResult {
+  id: string;
+  sponsorName: string;
+  rewardLabel: string;
+  rewardKey: 'double_points' | 'super_speed' | 'instant_shield' | 'bonus_diamonds';
+  createdAt: number;
+}
+
 export interface RoundSummary {
   roundNumber: number;
   mode: GameMode;
   winnerTitle: string;
   winnerSubtitle: string;
+  winnerColor?: string;
   topPlayers: { username: string; diamonds: number }[];
   endedAt: number;
 }
@@ -168,9 +192,14 @@ export interface GameStateSnapshot {
   effects: ActiveEffectState;
   cozkuMeter: number;
   cozkuFeverUntil: number;
+  doublePointsUntil: number;
+  bonusRoundEndsAt: number;
+  fortuneWheel: FortuneWheelResult | null;
   duel: ActiveDuel | null;
   sessionStats: SessionStats;
   persistentStats: PersistentStats;
+  joinQueueCount: number;
+  queuedEvents: QueuedGiftItem[];
   bannedUsernames: string[];
   giftOverrides: Partial<Record<GiftActionType, string[]>>;
   connection: ConnectionStatus;
@@ -200,6 +229,7 @@ export interface VisualEvent {
   diamonds?: number;
   repeatCount?: number;
   isStreakProgress?: boolean;
+  isHalayJoin?: boolean;
   cozkuTriggered?: boolean;
   crowdReaction?: CrowdReactionKind;
   banner?: BannerAlert;
@@ -229,6 +259,9 @@ export interface ClientToServerEvents {
   'game:next_round': () => void;
   'game:set_round_duration': (payload: { seconds: number }) => void;
   'streamer:confetti': () => void;
+  'streamer:clear_stage': () => void;
+  'streamer:clear_queue': () => void;
+  'streamer:trigger_bonus': () => void;
   'streamer:greet': (payload: { username?: string; text?: string }) => void;
   'streamer:start_duel': () => void;
   'streamer:ban_user': (payload: { username: string }) => void;

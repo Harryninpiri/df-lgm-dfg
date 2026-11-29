@@ -129,12 +129,28 @@ export class DemoSimulator {
             ? `${bot.team === 'kiz' ? 'kız' : 'oğlan'} tarafı hazır!`
             : CHAT_LINES[i % CHAT_LINES.length];
 
+      // Entry requires at least 1 Gül (Rose); skipQueue on initial boot seed
+      this.engine.handleIncomingGift({
+        simulated: true,
+        skipQueue: true,
+        userId: bot.id,
+        username: bot.username,
+        nickname: bot.nickname,
+        level: bot.level,
+        giftId: 'rose',
+        giftName: 'Gül',
+        diamondCount: 1,
+        repeatCount: 1,
+        giftType: 0,
+        repeatEnd: true,
+      });
       this.engine.handleChat(bot.id, bot.username, bot.nickname, comment, bot.level);
     }
 
-    // Seed initial roles so the podium immediately comes alive
+    // Seed initial roles so the podium immediately comes alive (skipQueue on boot)
     this.engine.handleIncomingGift({
       simulated: true,
+      skipQueue: true,
       userId: DEMO_BOTS[0].id,
       username: DEMO_BOTS[0].username,
       nickname: DEMO_BOTS[0].nickname,
@@ -148,6 +164,7 @@ export class DemoSimulator {
     });
     this.engine.handleIncomingGift({
       simulated: true,
+      skipQueue: true,
       userId: DEMO_BOTS[1].id,
       username: DEMO_BOTS[1].username,
       nickname: DEMO_BOTS[1].nickname,
@@ -161,6 +178,7 @@ export class DemoSimulator {
     });
     this.engine.handleIncomingGift({
       simulated: true,
+      skipQueue: true,
       userId: DEMO_BOTS[2].id,
       username: DEMO_BOTS[2].username,
       nickname: DEMO_BOTS[2].nickname,
@@ -174,6 +192,7 @@ export class DemoSimulator {
     });
     this.engine.handleIncomingGift({
       simulated: true,
+      skipQueue: true,
       userId: DEMO_BOTS[4].id,
       username: DEMO_BOTS[4].username,
       nickname: DEMO_BOTS[4].nickname,
@@ -187,6 +206,7 @@ export class DemoSimulator {
     });
     this.engine.handleIncomingGift({
       simulated: true,
+      skipQueue: true,
       userId: DEMO_BOTS[5].id,
       username: DEMO_BOTS[5].username,
       nickname: DEMO_BOTS[5].nickname,
@@ -225,17 +245,19 @@ export class DemoSimulator {
     const roll = Math.random();
     const snapshot = this.engine.getSnapshot();
 
-    if (roll < 0.5) {
-      // Chat event
+    if (roll < 0.42 && snapshot.players.length > 0) {
+      // Chat event from an existing halay participant
+      const existing = snapshot.players[Math.floor(Math.random() * snapshot.players.length)];
+      const matchingBot = DEMO_BOTS.find((b) => b.username === existing.username) ?? bot;
       let text = CHAT_LINES[Math.floor(Math.random() * CHAT_LINES.length)];
       if (snapshot.mode === 'memleket' && Math.random() < 0.65) {
-        text = `!${bot.plate} ${text}`;
+        text = `!${matchingBot.plate} ${text}`;
       } else if (snapshot.mode === 'kiz_oglan' && Math.random() < 0.65) {
-        text = `${bot.team === 'kiz' ? 'kız' : 'oğlan'} ${text}`;
+        text = `${matchingBot.team === 'kiz' ? 'kız' : 'oğlan'} ${text}`;
       }
-      this.engine.handleChat(bot.id, bot.username, bot.nickname, text, bot.level);
-    } else if (roll < 0.72) {
-      // Like burst
+      this.engine.handleChat(existing.id, existing.username, existing.nickname, text, existing.level);
+    } else if (roll < 0.64 || snapshot.joinQueueCount >= 5) {
+      // Like burst (also skip spawning extra demo gifts if queue already has 5+ items waiting)
       this.engine.handleLike(bot.id, bot.username, bot.nickname, Math.floor(Math.random() * 10) + 1);
     } else {
       // Gift (with realistic streak simulation for roses/finger hearts)

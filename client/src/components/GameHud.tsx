@@ -29,6 +29,10 @@ export function GameHud({ gameState, banners, recentEvents }: GameHudProps) {
   const speedRemaining = Math.max(0, Math.ceil((gameState.effects.speedBoostUntil - now) / 1000));
   const convoyRemaining = Math.max(0, Math.ceil((gameState.effects.weddingConvoyUntil - now) / 1000));
   const feverRemaining = Math.max(0, Math.ceil((gameState.cozkuFeverUntil - now) / 1000));
+  const bonusRemaining = Math.max(
+    0,
+    Math.ceil((Math.max(gameState.bonusRoundEndsAt, gameState.doublePointsUntil) - now) / 1000)
+  );
   const duelRemaining = gameState.duel
     ? Math.max(0, Math.ceil((gameState.duel.endsAt - now) / 1000))
     : 0;
@@ -100,7 +104,7 @@ export function GameHud({ gameState, banners, recentEvents }: GameHudProps) {
           {gameState.mode === 'memleket' && (
             <div className="flex flex-1 items-center gap-1 overflow-hidden">
               {top3Cities.length === 0 ? (
-                <span className="text-[10px] text-slate-300">Yoruma !34 yaz şehrini kat!</span>
+                <span className="text-[10px] text-slate-300">🌹 Gül at halaya katıl! (!34 yaz)</span>
               ) : (
                 top3Cities.map((city, idx) => (
                   <div
@@ -140,7 +144,7 @@ export function GameHud({ gameState, banners, recentEvents }: GameHudProps) {
           {gameState.mode === 'tek_halay' && (
             <div className="flex flex-1 items-center gap-1 overflow-hidden">
               {top3Players.length === 0 ? (
-                <span className="text-[10px] text-slate-300">Yorum yaz halaya katıl!</span>
+                <span className="text-[10px] text-slate-300">🌹 En az 1 Gül at halaya katıl!</span>
               ) : (
                 top3Players.map((p, idx) => (
                   <div
@@ -202,6 +206,16 @@ export function GameHud({ gameState, banners, recentEvents }: GameHudProps) {
                 {mendilRemaining > 0 ? `👑 Mendil Son ${mendilRemaining}s!` : '👑 Mendil Boşta! Şapka At'}
               </div>
             )}
+            {gameState.joinQueueCount > 0 && (
+              <div className="rounded-full bg-indigo-500/90 px-2 py-0.5 text-[9px] font-black text-white shadow">
+                ⏳ Sırada: {gameState.joinQueueCount}
+              </div>
+            )}
+            {bonusRemaining > 0 && (
+              <div className="animate-pulse rounded-full bg-gradient-to-r from-yellow-400 to-amber-500 px-2 py-0.5 text-[9px] font-black text-slate-950 shadow">
+                ⚡ 2x ALTIN {bonusRemaining}s
+              </div>
+            )}
           </div>
         </div>
 
@@ -224,6 +238,19 @@ export function GameHud({ gameState, banners, recentEvents }: GameHudProps) {
             {feverRemaining > 0 ? 'MAX' : `${gameState.cozkuMeter}%`}
           </span>
         </div>
+
+        {/* Fortune Wheel Reward Card (#3) */}
+        {gameState.fortuneWheel && (
+          <div className="mx-auto mt-1 flex items-center gap-2 rounded-2xl border-2 border-amber-300 bg-gradient-to-r from-fuchsia-700/95 via-purple-700/95 to-amber-600/95 px-3 py-1.5 shadow-2xl">
+            <span className="animate-spin text-base">🎡</span>
+            <div>
+              <div className="text-[10px] font-black text-amber-200">
+                ŞANS ÇARKI • @{gameState.fortuneWheel.sponsorName}
+              </div>
+              <div className="text-xs font-black text-white">{gameState.fortuneWheel.rewardLabel}</div>
+            </div>
+          </div>
+        )}
 
         {/* Active 1v1 Duel Bar */}
         {gameState.duel && (
@@ -306,9 +333,9 @@ export function GameHud({ gameState, banners, recentEvents }: GameHudProps) {
           </div>
 
           <div className="rounded-lg bg-slate-950/75 px-2 py-1 text-right text-[9px] font-semibold text-slate-300 ring-1 ring-white/10 backdrop-blur-sm">
+            <div>🌹 Katılım: Min. 1 Gül</div>
             {gameState.mode === 'memleket' && <div>Plaka yaz: !34 !06</div>}
             {gameState.mode === 'kiz_oglan' && <div>Taraf yaz: kız / oğlan</div>}
-            {gameState.mode === 'tek_halay' && <div>Yorum yaz halaya gir!</div>}
           </div>
         </div>
 

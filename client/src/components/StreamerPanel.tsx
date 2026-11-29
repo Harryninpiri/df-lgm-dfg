@@ -14,6 +14,7 @@ import {
   Sparkles,
   Square,
   Swords,
+  Trash2,
   Video,
   VideoOff,
   Volume2,
@@ -25,6 +26,7 @@ import type {
   GameStateSnapshot,
   GiftActionType,
   GraphicsQuality,
+  MusicTrack,
   SceneTheme,
 } from '@shared/types';
 
@@ -38,6 +40,8 @@ interface StreamerPanelProps {
   onToggleTts: () => void;
   autoCamera: boolean;
   onToggleAutoCamera: () => void;
+  musicTrack: MusicTrack;
+  onSelectMusicTrack: (track: MusicTrack) => void;
   onConnectTikTok: (username: string, wsBridgeUrl?: string) => void;
   onDisconnectTikTok: () => void;
   onStartDemo: (intensity: DemoIntensity) => void;
@@ -48,17 +52,20 @@ interface StreamerPanelProps {
   onNextRound: () => void;
   onSetRoundDuration: (seconds: number) => void;
   onConfetti: () => void;
+  onClearStage: () => void;
+  onClearQueue: () => void;
+  onTriggerBonus: () => void;
   onGreet: (username?: string) => void;
   onStartDuel: () => void;
   onBanUser: (username: string) => void;
   onUnbanUser: (username: string) => void;
   onSetGiftOverrides: (action: GiftActionType, keywords: string[]) => void;
-  onTestGift: (action: GiftActionType) => void;
+  onTestGift: (action: GiftActionType, username?: string) => void;
   onTestChat: (username: string, comment: string) => void;
 }
 
 const TEST_GIFTS: Array<{ action: GiftActionType; label: string; hint: string; color: string }> = [
-  { action: 'rose', label: '🌹 Gül', hint: 'Zurnacı', color: 'hover:border-rose-500/60' },
+  { action: 'rose', label: '🌹 Gül', hint: 'Halay / 2+ Zurnacı', color: 'hover:border-rose-500/60' },
   { action: 'finger_heart', label: '🫰 Parmak Kalp', hint: 'Davulcu + Hız', color: 'hover:border-orange-500/60' },
   { action: 'perfume', label: '🧴 Parfüm', hint: 'Gelin', color: 'hover:border-pink-500/60' },
   { action: 'donut', label: '🍩 Donut', hint: 'Damat', color: 'hover:border-sky-500/60' },
@@ -78,6 +85,8 @@ export function StreamerPanel({
   onToggleTts,
   autoCamera,
   onToggleAutoCamera,
+  musicTrack,
+  onSelectMusicTrack,
   onConnectTikTok,
   onDisconnectTikTok,
   onStartDemo,
@@ -88,6 +97,9 @@ export function StreamerPanel({
   onNextRound,
   onSetRoundDuration,
   onConfetti,
+  onClearStage,
+  onClearQueue,
+  onTriggerBonus,
   onGreet,
   onStartDuel,
   onBanUser,
@@ -101,10 +113,13 @@ export function StreamerPanel({
   const [showBridgeInput, setShowBridgeInput] = useState(false);
   const [testUser, setTestUser] = useState('Ebru46');
   const [testComment, setTestComment] = useState('!34 hayde halaya!');
+  const [uniqueTestUser, setUniqueTestUser] = useState(true);
+  const [testSeq, setTestSeq] = useState(101);
   const [banInput, setBanInput] = useState('');
   const [overrideAction, setOverrideAction] = useState<GiftActionType>('rose');
   const [overrideKeywords, setOverrideKeywords] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showSummaryModal, setShowSummaryModal] = useState(false);
 
   const isLive = gameState.connection.mode === 'live';
   const isConnecting = gameState.connection.mode === 'connecting';
@@ -313,8 +328,8 @@ export function StreamerPanel({
         </div>
       </div>
 
-      {/* Streamer Actions + 1v1 Duel + Shortcuts */}
-      <div className="grid grid-cols-3 gap-1.5">
+      {/* Streamer Actions + 1v1 Duel + Clear Stage + Shortcuts */}
+      <div className="grid grid-cols-2 gap-1.5">
         <button
           onClick={onConfetti}
           title="Kısayol: F1"
@@ -336,6 +351,55 @@ export function StreamerPanel({
         >
           <Swords className="h-3.5 w-3.5" /> 1v1 Düello
         </button>
+        <button
+          onClick={onClearStage}
+          title="Sahnedeki tüm karakterleri, puanları ve sırayı temizle"
+          className="flex items-center justify-center gap-1 rounded-xl border border-rose-500/40 bg-rose-500/15 py-2 text-[11px] font-bold text-rose-200 shadow hover:bg-rose-500/30"
+        >
+          <Trash2 className="h-3.5 w-3.5" /> Sahneyi Temizle
+        </button>
+        <button
+          onClick={onTriggerBonus}
+          title="30 saniyelik 2x Altın Yağmuru Bonus Turu Başlat"
+          className="flex items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-yellow-400 to-amber-500 py-2 text-[11px] font-black text-slate-950 shadow hover:brightness-110"
+        >
+          ⚡ 2x Bonus Turu
+        </button>
+        <button
+          onClick={() => setShowSummaryModal(true)}
+          title="Yayın Kapanış / Günün Özeti Kartını Aç"
+          className="flex items-center justify-center gap-1 rounded-xl border border-amber-400/40 bg-amber-500/15 py-2 text-[11px] font-bold text-amber-200 shadow hover:bg-amber-500/30"
+        >
+          📊 Günün Özeti
+        </button>
+      </div>
+
+      {/* Embedded Music Track Selector (#13) */}
+      <div className="rounded-xl border border-white/10 bg-slate-950/60 p-2">
+        <div className="mb-1.5 flex items-center justify-between text-[11px] font-bold text-slate-300">
+          <span>🎵 Gömülü Oyun Havası Müziği</span>
+          <span className="text-[10px] text-emerald-300">{muted ? 'Sessiz' : 'Çalıyor'}</span>
+        </div>
+        <div className="grid grid-cols-4 gap-1">
+          {([
+            ['halay', '🥁 Halay'],
+            ['ankara', '💃 Ankara'],
+            ['horon', '🎻 Horon'],
+            ['delilo', '🎶 Delilo'],
+          ] as Array<[MusicTrack, string]>).map(([mKey, mLabel]) => (
+            <button
+              key={mKey}
+              onClick={() => onSelectMusicTrack(mKey)}
+              className={`rounded-lg py-1.5 text-[10px] font-bold transition ${
+                musicTrack === mKey
+                  ? 'bg-emerald-500/25 text-emerald-200 ring-1 ring-emerald-400/60'
+                  : 'bg-white/5 text-slate-400 hover:bg-white/10'
+              }`}
+            >
+              {mLabel}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Scene Theme Selector (#10) */}
@@ -385,9 +449,20 @@ export function StreamerPanel({
 
       {/* Manual Gift & Chat Test Triggers */}
       <div className="rounded-xl border border-white/10 bg-slate-950/60 p-3">
-        <div className="mb-2 flex items-center gap-1.5 text-xs font-bold text-slate-200">
-          <Gift className="h-3.5 w-3.5 text-pink-400" />
-          Tek Tıkla Hediye & Yorum Testi
+        <div className="mb-2 flex items-center justify-between text-xs font-bold text-slate-200">
+          <span className="flex items-center gap-1.5">
+            <Gift className="h-3.5 w-3.5 text-pink-400" />
+            Tek Tıkla Hediye & Yorum Testi
+          </span>
+          <label className="flex cursor-pointer items-center gap-1 text-[10px] font-semibold text-amber-300">
+            <input
+              type="checkbox"
+              checked={uniqueTestUser}
+              onChange={(e) => setUniqueTestUser(e.target.checked)}
+              className="accent-amber-400"
+            />
+            Her tıkta yeni kişi
+          </label>
         </div>
 
         <div className="mb-2 flex gap-1.5">
@@ -417,7 +492,15 @@ export function StreamerPanel({
           {TEST_GIFTS.map((g) => (
             <button
               key={g.action}
-              onClick={() => onTestGift(g.action)}
+              onClick={() => {
+                if (uniqueTestUser) {
+                  const nextName = `Konuk${testSeq}`;
+                  setTestSeq((s) => s + 1);
+                  onTestGift(g.action, nextName);
+                } else {
+                  onTestGift(g.action, testUser);
+                }
+              }}
               className={`flex items-center justify-between rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-left transition ${g.color} hover:bg-white/10`}
             >
               <span className="text-[11px] font-bold text-white">{g.label}</span>
@@ -493,6 +576,40 @@ export function StreamerPanel({
             <span className="font-bold text-amber-300">
               {gameState.persistentStats.topDonors[0].diamonds.toLocaleString('tr-TR')} 💎
             </span>
+          </div>
+        )}
+      </div>
+
+      {/* Live Queue Viewer (#16) */}
+      <div className="rounded-xl border border-white/10 bg-slate-950/60 p-2.5">
+        <div className="mb-1.5 flex items-center justify-between text-xs font-bold text-slate-200">
+          <span>⏳ Canlı Katılım & Hediye Kuyruğu ({gameState.joinQueueCount})</span>
+          {gameState.joinQueueCount > 0 && (
+            <button
+              onClick={onClearQueue}
+              className="rounded bg-rose-500/20 px-2 py-0.5 text-[10px] font-bold text-rose-300 hover:bg-rose-500/35"
+            >
+              Sırayı Temizle
+            </button>
+          )}
+        </div>
+        {gameState.queuedEvents.length === 0 ? (
+          <div className="text-[10px] text-slate-400">Kuyruk boş — gelen hediyeler anında sahneye çıkar.</div>
+        ) : (
+          <div className="flex max-h-24 flex-col gap-1 overflow-y-auto">
+            {gameState.queuedEvents.map((q, idx) => (
+              <div
+                key={`${q.username}_${idx}`}
+                className="flex items-center justify-between rounded bg-white/5 px-2 py-0.5 text-[10px]"
+              >
+                <span className="truncate font-semibold text-white">
+                  {idx + 1}. @{q.username}
+                </span>
+                <span className="text-amber-300">
+                  {q.giftName} ({q.diamonds}💎)
+                </span>
+              </div>
+            ))}
           </div>
         )}
       </div>
@@ -590,6 +707,67 @@ export function StreamerPanel({
           </div>
         )}
       </div>
+
+      {/* Broadcast Summary / Closing Card Modal (#19) */}
+      {showSummaryModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-amber-400/40 bg-[#12172f] p-5 text-white shadow-2xl">
+            <div className="mb-3 flex items-center justify-between border-b border-white/10 pb-2">
+              <h2 className="text-base font-black text-amber-300">📊 Günün Özeti & Kapanış</h2>
+              <button
+                onClick={() => setShowSummaryModal(false)}
+                className="rounded-lg bg-white/10 px-2.5 py-1 text-xs font-bold hover:bg-white/20"
+              >
+                Kapat ✕
+              </button>
+            </div>
+            <div className="mb-3 grid grid-cols-3 gap-2 text-center text-xs">
+              <div className="rounded-xl bg-white/5 p-2">
+                <div className="text-base font-black text-amber-300">
+                  {gameState.sessionStats.totalDiamonds.toLocaleString('tr-TR')}
+                </div>
+                <div className="text-[10px] text-slate-400">Oturum Elması</div>
+              </div>
+              <div className="rounded-xl bg-white/5 p-2">
+                <div className="text-base font-black text-sky-300">{gameState.sessionStats.uniqueViewers}</div>
+                <div className="text-[10px] text-slate-400">Katılımcı</div>
+              </div>
+              <div className="rounded-xl bg-white/5 p-2">
+                <div className="text-base font-black text-emerald-300">{gameState.persistentStats.totalRounds}</div>
+                <div className="text-[10px] text-slate-400">Toplam Tur</div>
+              </div>
+            </div>
+            <div className="mb-3">
+              <div className="mb-1 text-xs font-bold text-amber-200">👑 En Çok Destek Verenler</div>
+              <div className="flex flex-col gap-1 text-xs">
+                {gameState.persistentStats.topDonors.slice(0, 5).map((d, i) => (
+                  <div key={d.username} className="flex justify-between rounded bg-white/5 px-2.5 py-1">
+                    <span>
+                      {i + 1}. @{d.username}
+                    </span>
+                    <span className="font-bold text-amber-300">{d.diamonds.toLocaleString('tr-TR')} 💎</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+            {gameState.persistentStats.topCities.length > 0 && (
+              <div>
+                <div className="mb-1 text-xs font-bold text-pink-200">🏙️ Şampiyon Şehirler</div>
+                <div className="flex flex-col gap-1 text-xs">
+                  {gameState.persistentStats.topCities.slice(0, 3).map((c, i) => (
+                    <div key={c.plate} className="flex justify-between rounded bg-white/5 px-2.5 py-1">
+                      <span>
+                        {i + 1}. {c.plate} {c.name}
+                      </span>
+                      <span className="font-bold text-amber-300">{c.diamonds.toLocaleString('tr-TR')} 💎</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </aside>
   );
 }

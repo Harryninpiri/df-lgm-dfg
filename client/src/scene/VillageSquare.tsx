@@ -92,80 +92,86 @@ function createCobblestoneTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function AnatolianHouse({
-  position,
-  rotationY = 0,
-  scale = 1,
-  roofColor = '#7f2d21',
-}: {
-  position: [number, number, number];
-  rotationY?: number;
-  scale?: number;
-  roofColor?: string;
-}) {
+function createKilimTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#7f1d1d';
+  ctx.fillRect(0, 0, 512, 512);
+
+  // Outer gold & navy woven borders
+  ctx.strokeStyle = '#fbbf24';
+  ctx.lineWidth = 18;
+  ctx.strokeRect(18, 18, 476, 476);
+  ctx.strokeStyle = '#1e1b4b';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(40, 40, 432, 432);
+
+  // Anatolian geometric diamond motifs
+  const centers = [
+    [256, 128],
+    [256, 256],
+    [256, 384],
+  ];
+  for (const [cx, cy] of centers) {
+    ctx.fillStyle = '#f59e0b';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 52);
+    ctx.lineTo(cx + 68, cy);
+    ctx.lineTo(cx, cy + 52);
+    ctx.lineTo(cx - 68, cy);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#1e3a8a';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 30);
+    ctx.lineTo(cx + 40, cy);
+    ctx.lineTo(cx, cy + 30);
+    ctx.lineTo(cx - 40, cy);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#fef3c7';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 12);
+    ctx.lineTo(cx + 16, cy);
+    ctx.lineTo(cx, cy + 12);
+    ctx.lineTo(cx - 16, cy);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+function CopperTorch({ position }: { position: [number, number, number] }) {
   return (
-    <group position={position} rotation={[0, rotationY, 0]} scale={scale}>
-      {/* Stone ground floor */}
-      <mesh position={[0, 1.4, 0]} castShadow receiveShadow>
-        <boxGeometry args={[5.4, 2.8, 4.2]} />
-        <meshStandardMaterial color="#5b463c" roughness={0.9} />
+    <group position={position}>
+      {/* Carved stone base */}
+      <mesh position={[0, 0.25, 0]} castShadow>
+        <cylinderGeometry args={[0.2, 0.28, 0.5, 8]} />
+        <meshStandardMaterial color="#44403c" roughness={0.9} />
       </mesh>
-
-      {/* Upper timber-framed Anatolian projection (cumba) */}
-      <mesh position={[0, 3.8, 0.25]} castShadow receiveShadow>
-        <boxGeometry args={[5.8, 2.2, 4.6]} />
-        <meshStandardMaterial color="#c9b18c" roughness={0.85} />
+      {/* Hammered copper stand */}
+      <mesh position={[0, 0.85, 0]} castShadow>
+        <cylinderGeometry args={[0.06, 0.09, 0.8, 8]} />
+        <meshStandardMaterial color="#b45309" metalness={0.65} roughness={0.35} />
       </mesh>
-
-      {/* Wooden beams */}
-      {[-2.85, -0.95, 0.95, 2.85].map((x, idx) => (
-        <mesh key={idx} position={[x, 3.8, 2.57]}>
-          <boxGeometry args={[0.18, 2.2, 0.08]} />
-          <meshStandardMaterial color="#4a2b18" roughness={0.8} />
-        </mesh>
-      ))}
-      <mesh position={[0, 2.75, 2.57]}>
-        <boxGeometry args={[5.85, 0.2, 0.1]} />
-        <meshStandardMaterial color="#4a2b18" roughness={0.8} />
+      {/* Brazier bowl */}
+      <mesh position={[0, 1.32, 0]}>
+        <cylinderGeometry args={[0.26, 0.14, 0.22, 10]} />
+        <meshStandardMaterial color="#92400e" metalness={0.7} roughness={0.3} />
       </mesh>
-
-      {/* Peaked tiled roof */}
-      <mesh position={[0, 5.85, 0.25]} rotation={[0, Math.PI / 4, 0]} castShadow>
-        <coneGeometry args={[4.6, 2.2, 4]} />
-        <meshStandardMaterial color={roofColor} roughness={0.85} />
-      </mesh>
-
-      {/* Warm glowing windows */}
-      {[-1.5, 1.5].map((x, i) => (
-        <group key={i} position={[x, 3.9, 2.58]}>
-          <mesh>
-            <planeGeometry args={[0.95, 1.1]} />
-            <meshStandardMaterial
-              color="#ffd27d"
-              emissive="#ff9f2e"
-              emissiveIntensity={1.6}
-              toneMapped={false}
-            />
-          </mesh>
-          <mesh position={[0, 0, 0.02]}>
-            <boxGeometry args={[1.05, 0.08, 0.04]} />
-            <meshStandardMaterial color="#3c2112" />
-          </mesh>
-          <mesh position={[0, 0, 0.02]}>
-            <boxGeometry args={[0.08, 1.15, 0.04]} />
-            <meshStandardMaterial color="#3c2112" />
-          </mesh>
-        </group>
-      ))}
-
-      {/* Wooden door & warm porch lantern */}
-      <mesh position={[0, 1.0, 2.12]}>
-        <boxGeometry args={[1.1, 2.0, 0.08]} />
-        <meshStandardMaterial color="#3c2112" />
-      </mesh>
-      <mesh position={[0.9, 1.8, 2.25]}>
-        <sphereGeometry args={[0.14, 10, 10]} />
-        <meshStandardMaterial color="#ffdf91" emissive="#ff9900" emissiveIntensity={2.5} />
+      {/* Glowing ember flame */}
+      <mesh position={[0, 1.48, 0]}>
+        <coneGeometry args={[0.16, 0.34, 8]} />
+        <meshStandardMaterial color="#fde047" emissive="#f97316" emissiveIntensity={2.6} toneMapped={false} />
       </mesh>
     </group>
   );
@@ -233,6 +239,7 @@ function StringLights() {
 
 export function VillageSquare({ quality, theme, lastWinnerTitle }: VillageSquareProps) {
   const floorTex = useMemo(() => createCobblestoneTexture(), []);
+  const kilimTex = useMemo(() => createKilimTexture(), []);
   const cfg = THEME_CONFIG[theme] ?? THEME_CONFIG.koy_meydani;
 
   return (
@@ -286,6 +293,24 @@ export function VillageSquare({ quality, theme, lastWinnerTitle }: VillageSquare
         <meshStandardMaterial color={cfg.ringColor} emissive={cfg.ringColor} emissiveIntensity={0.8} />
       </mesh>
 
+      {/* Anatolian Kilim Carpet Runner in front of Podium */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.018, 4.1]} receiveShadow>
+        <planeGeometry args={[2.6, 5.2]} />
+        <meshStandardMaterial map={kilimTex} roughness={0.85} />
+      </mesh>
+
+      {/* Low Anatolian Stone Courtyard Curb (never blocks camera) */}
+      <mesh position={[0, 0.24, 0]} rotation={[Math.PI / 2, 0, 0]}>
+        <torusGeometry args={[13.6, 0.26, 6, 48]} />
+        <meshStandardMaterial color="#44403c" roughness={0.92} />
+      </mesh>
+
+      {/* 6 Copper Torch Braziers around the Square */}
+      {[0, 1, 2, 3, 4, 5].map((i) => {
+        const a = (i / 6) * Math.PI * 2 + Math.PI / 6;
+        return <CopperTorch key={i} position={[Math.cos(a) * 10.6, 0, Math.sin(a) * 10.6]} />;
+      })}
+
       {/* Winning City / Champion Arch Monument behind Podium */}
       <group position={[0, 0, -4.4]}>
         <mesh position={[-1.9, 1.9, 0]}>
@@ -336,13 +361,6 @@ export function VillageSquare({ quality, theme, lastWinnerTitle }: VillageSquare
           <meshStandardMaterial color="#fde047" emissive="#f59e0b" emissiveIntensity={0.9} />
         </mesh>
       </group>
-
-      {/* Anatolian Village Houses Backdrop */}
-      <AnatolianHouse position={[-6.8, 0, -12.5]} rotationY={0.28} scale={1.15} roofColor={cfg.roofColor} />
-      <AnatolianHouse position={[0.2, 0, -14.2]} rotationY={0.0} scale={1.25} roofColor={cfg.roofColor} />
-      <AnatolianHouse position={[7.2, 0, -12.3]} rotationY={-0.3} scale={1.15} roofColor={cfg.roofColor} />
-      <AnatolianHouse position={[-12.8, 0, -5.5]} rotationY={0.95} scale={1.0} roofColor={cfg.roofColor} />
-      <AnatolianHouse position={[12.8, 0, -5.5]} rotationY={-0.95} scale={1.0} roofColor={cfg.roofColor} />
 
       {/* Village Wedding Tables */}
       <WeddingTable position={[-8.8, 0, 1.5]} />

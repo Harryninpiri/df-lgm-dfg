@@ -8,6 +8,7 @@ import type {
   GameStateSnapshot,
   GiftActionType,
   GraphicsQuality,
+  MusicTrack,
   ServerToClientEvents,
   VisualEvent,
 } from '@shared/types';
@@ -51,6 +52,9 @@ const INITIAL_STATE: GameStateSnapshot = {
   },
   cozkuMeter: 0,
   cozkuFeverUntil: 0,
+  doublePointsUntil: 0,
+  bonusRoundEndsAt: 0,
+  fortuneWheel: null,
   duel: null,
   sessionStats: {
     totalDiamonds: 0,
@@ -65,6 +69,8 @@ const INITIAL_STATE: GameStateSnapshot = {
     topDonors: [],
     topCities: [],
   },
+  joinQueueCount: 0,
+  queuedEvents: [],
   bannedUsernames: [],
   giftOverrides: {},
   connection: {
@@ -94,6 +100,7 @@ export function App() {
   const [muted, setMuted] = useState(false);
   const [ttsEnabled, setTtsEnabled] = useState(true);
   const [autoCamera, setAutoCamera] = useState(true);
+  const [musicTrack, setMusicTrack] = useState<MusicTrack>('halay');
   const [latestEvent, setLatestEvent] = useState<VisualEvent | null>(null);
   const [confettiBurstKey, setConfettiBurstKey] = useState(0);
   const [fireworkBurstKey, setFireworkBurstKey] = useState(0);
@@ -139,7 +146,10 @@ export function App() {
       }
 
       if (ev.ttsText) {
-        ttsEngine.speak(ev.ttsText, ev.type === 'fireworks' || ev.type === 'announcement');
+        ttsEngine.speak(
+          ev.ttsText,
+          ev.type === 'fireworks' || ev.type === 'announcement' || Boolean(ev.isHalayJoin)
+        );
       }
 
       if (ev.type === 'confetti' || ev.giftAction === 'galaxy' || ev.crowdReaction === 'applause') {
@@ -284,6 +294,12 @@ export function App() {
           onToggleTts={handleToggleTts}
           autoCamera={autoCamera}
           onToggleAutoCamera={() => setAutoCamera((v) => !v)}
+          musicTrack={musicTrack}
+          onSelectMusicTrack={(track) => {
+            soundEngine.unlock();
+            setMusicTrack(track);
+            soundEngine.setTrack(track);
+          }}
           onConnectTikTok={(username, wsBridgeUrl) =>
             send('connect:tiktok', { username, wsBridgeUrl })
           }
@@ -302,6 +318,9 @@ export function App() {
             send('game:set_round_duration', { seconds })
           }
           onConfetti={() => send('streamer:confetti')}
+          onClearStage={() => send('streamer:clear_stage')}
+          onClearQueue={() => send('streamer:clear_queue')}
+          onTriggerBonus={() => send('streamer:trigger_bonus')}
           onGreet={(username?: string) => send('streamer:greet', { username })}
           onStartDuel={() => send('streamer:start_duel')}
           onBanUser={(username: string) => send('streamer:ban_user', { username })}
@@ -309,8 +328,8 @@ export function App() {
           onSetGiftOverrides={(action, keywords) =>
             send('streamer:set_gift_overrides', { action, keywords })
           }
-          onTestGift={(giftAction: GiftActionType) =>
-            send('streamer:test_gift', { giftAction, username: 'YayinciTest' })
+          onTestGift={(giftAction: GiftActionType, username?: string) =>
+            send('streamer:test_gift', { giftAction, username: username || 'YayinciTest' })
           }
           onTestChat={(username: string, comment: string) =>
             send('streamer:test_chat', { username, comment })

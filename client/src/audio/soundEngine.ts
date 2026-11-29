@@ -1,4 +1,38 @@
-import type { VisualEvent } from '@shared/types';
+import type { MusicTrack, VisualEvent } from '@shared/types';
+
+const TRACK_PATTERNS: Record<
+  MusicTrack,
+  { stepMs: number; fastStepMs: number; pattern: number[]; baseFreq: number; scale: number[] }
+> = {
+  halay: {
+    stepMs: 190,
+    fastStepMs: 135,
+    pattern: [1, 0, 2, 0, 1, 2, 0, 2, 0],
+    baseFreq: 440,
+    scale: [0, 1, 4, 5, 7, 8, 10, 12],
+  },
+  ankara: {
+    stepMs: 160,
+    fastStepMs: 118,
+    pattern: [1, 2, 0, 1, 2, 2, 1, 0],
+    baseFreq: 493.88,
+    scale: [0, 2, 3, 5, 7, 9, 10, 12],
+  },
+  horon: {
+    stepMs: 138,
+    fastStepMs: 105,
+    pattern: [1, 2, 1, 2, 1, 2, 2],
+    baseFreq: 523.25,
+    scale: [0, 2, 4, 5, 7, 9, 11, 12],
+  },
+  delilo: {
+    stepMs: 220,
+    fastStepMs: 155,
+    pattern: [1, 0, 0, 2, 1, 0, 2, 0],
+    baseFreq: 392.0,
+    scale: [0, 1, 4, 5, 7, 8, 11, 12],
+  },
+};
 
 // Procedural Web Audio API synthesizer for authentic Davul, Zurna, and celebration cues
 
@@ -14,8 +48,19 @@ class SoundEngine {
   private nextMelodyAt = 0;
   private percussionUntil = 0;
   private band = { drum: false, zurna: false, fast: false };
+  private track: MusicTrack = 'halay';
   private output: GainNode | null = null;
   private clapNoise: AudioBuffer | null = null;
+
+  public setTrack(track: MusicTrack): void {
+    this.track = track;
+    this.beatStep = 0;
+    this.nextMelodyAt = 0;
+  }
+
+  public getTrack(): MusicTrack {
+    return this.track;
+  }
 
   public setBand(drum: boolean, zurna: boolean, fast: boolean): void {
     this.band = { drum, zurna, fast };
@@ -30,7 +75,8 @@ class SoundEngine {
   }
 
   public getHalayPhase(now: number): number {
-    const stepMs = this.band.fast ? 135 : 190;
+    const cfg = TRACK_PATTERNS[this.track];
+    const stepMs = this.band.fast ? cfg.fastStepMs : cfg.stepMs;
     const fraction = Math.max(0, Math.min(1, 1 - (this.nextBeatAt - now) / stepMs));
     return (this.beatStep - 1 + fraction) * Math.PI / 2;
   }
@@ -76,19 +122,21 @@ class SoundEngine {
   public startHalayRhythm(): void {
     if (this.loopTimer !== null) return;
     this.nextBeatAt = performance.now();
-    const pattern = [1, 0, 2, 0, 1, 2, 0, 2, 0];
     this.loopTimer = window.setInterval(() => {
       const now = performance.now();
       if (!this.musicEnabled || now < this.nextBeatAt) return;
-      const stepMs = this.band.fast ? 135 : 190;
+      const cfg = TRACK_PATTERNS[this.track];
+      const stepMs = this.band.fast ? cfg.fastStepMs : cfg.stepMs;
       this.nextBeatAt = Math.max(now + 1, this.nextBeatAt + stepMs);
-      const step = this.beatStep++ % pattern.length;
-      if (this.band.drum && now >= this.percussionUntil) {
-        if (pattern[step] === 1) this.playDavulHit(0.18);
-        if (pattern[step] === 2) this.playRimTick(0.09);
+      const step = this.beatStep++ % cfg.pattern.length;
+      if (now >= this.percussionUntil) {
+        const drumGain = this.band.drum ? 0.2 : 0.08;
+        const rimGain = this.band.drum ? 0.1 : 0.04;
+        if (cfg.pattern[step] === 1) this.playDavulHit(drumGain);
+        if (cfg.pattern[step] === 2) this.playRimTick(rimGain);
       }
       if (this.band.zurna && step === 0 && now >= this.nextMelodyAt) {
-        this.playZurna(0.095, this.band.fast);
+        this.playZurna(0.095, this.band.fast, cfg.baseFreq, cfg.scale);
         this.nextMelodyAt = now + 1950;
       }
     }, 25);
@@ -137,11 +185,13 @@ class SoundEngine {
     setTimeout(() => this.playDavulHit(0.38), 220);
   }
 
-  public playZurna(volume = 0.16, fast = false): void {
+  public playZurna(volume = 0.16, fast = false, baseFreq = 440, scaleOverride?: number[]): void {
     const nowMs = performance.now();
     if (nowMs < this.zurnaUntil) return;
     const step = fast ? 0.085 : 0.11;
-    const notes = [587.33, 622.25, 783.99, 880.0, 783.99, 622.25, 587.33];
+    const scale = scaleOverride ?? [0, 1, 4, 5, 7, 8, 10, 12];
+    const motif = [2, 3, 4, 5, 4, 3, 2];
+    const notes = motif.map((deg) => baseFreq * Math.pow(2, scale[deg] / 12));
     this.zurnaUntil = nowMs + (notes.length * step + 0.06) * 1000;
     const ctx = this.ctx;
     if (!ctx || ctx.state !== 'running' || this.muted) return;
